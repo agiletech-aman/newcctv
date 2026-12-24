@@ -203,13 +203,20 @@
         <div class="d-flex align-items-center mb-2">
             <div class="spinner-border spinner-border-sm text-primary me-2" role="status"></div>
             <strong class="me-auto" id="syncTitle">Syncing cameras…</strong>
-            <span class="fw-bold text-primary" id="syncPercent">0%</span>
         </div>
-        <div class="progress mb-2" style="height:8px;">
+
+        <div class="d-flex justify-content-between small"><span>This run</span><strong class="text-primary" id="syncPercent">0%</strong></div>
+        <div class="progress mb-1" style="height:8px;">
             <div class="progress-bar progress-bar-striped progress-bar-animated" id="syncBar" style="width:0%"></div>
         </div>
         <div class="small text-muted text-truncate" id="syncCurrent"></div>
-        <div class="small text-muted" id="syncCounts"></div>
+        <div class="small text-muted mb-2" id="syncCounts"></div>
+
+        <div class="d-flex justify-content-between small"><span>Overall data collected</span><strong class="text-success" id="overallPercent">0%</strong></div>
+        <div class="progress mb-1" style="height:8px;">
+            <div class="progress-bar bg-success" id="overallBar" style="width:0%"></div>
+        </div>
+        <div class="small text-muted" id="overallCounts"></div>
         <div class="text-end mt-2">
             <button type="button" class="btn btn-outline-danger btn-sm sync-stop" id="stopWidget">
                 <i class="fas fa-stop"></i> Stop
@@ -406,9 +413,17 @@ document.addEventListener('DOMContentLoaded', function () {
         });
     }
 
+    function renderOverall(o) {
+        if (!o) return;
+        const camPct = o.cam_total ? (o.cam_done / o.cam_total * 100) : 0;
+        $('#overallPercent').text(camPct.toFixed(1) + '%');
+        $('#overallBar').css('width', camPct + '%');
+        $('#overallCounts').text(`NVRs ${o.nvr_done} / ${o.nvr_total} · cameras ${(+o.cam_done).toLocaleString()} / ${(+o.cam_total).toLocaleString()}`);
+    }
+
     function poll() {
         $.getJSON(STATUS_URL, { ids: pageIds })
-            .done(res => { renderAll(res.all || {}); renderRows(res.nvrs || {}); })
+            .done(res => { renderAll(res.all || {}); renderRows(res.nvrs || {}); renderOverall(res.overall); })
             .always(() => setTimeout(poll, 5000));
     }
     poll();

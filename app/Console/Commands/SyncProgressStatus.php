@@ -26,22 +26,23 @@ class SyncProgressStatus extends Command
 
         $pct = fn($a, $b) => $b ? round($a / $b * 100, 1) : 0;
 
-        $this->info('Overall recording data (all runs)');
-        $this->line(sprintf('  NVRs    : %d / %d  (%s%%)', $n->nvr_done, $n->nvr_total, $pct($n->nvr_done, $n->nvr_total)));
-        $this->line(sprintf('  Cameras : %d / %d  (%s%%)   ok=%d  no_recording=%d  error=%d',
-            $n->cam_done, $n->cam_total, $pct($n->cam_done, $n->cam_total), $n->ok, $n->no_rec, $n->err));
+        // Same numbers as "Overall data collected" in the page's corner loader
+        $this->info(sprintf('Overall data collected: %s%%', $pct($n->cam_done, $n->cam_total)));
+        $this->line(sprintf('  NVRs %d / %d  ·  cameras %d / %d   (ok=%d  no_recording=%d  error=%d)',
+            $n->nvr_done, $n->nvr_total, $n->cam_done, $n->cam_total, $n->ok, $n->no_rec, $n->err));
 
         // 2. Current run (same as the corner loader on the Recording Report page)
         $p = SyncProgress::all()->get();
         $this->newLine();
-        $this->info('Current run');
+        // Same numbers as "This run" in the page's corner loader
+        $this->info(sprintf('This run: %s%%', $p['percent'] ?? 0));
         if (empty($p['status'])) {
             $this->line('  no run recorded yet');
         } else {
             $this->line(sprintf('  Status  : %s%s', $p['status'], ($p['source'] ?? '') === 'manual' ? ' (manual)' : ' (cron)'));
-            $this->line(sprintf('  Progress: NVR %d of %d  |  camera %d/%d  |  %s%%',
+            $this->line(sprintf('  Progress: NVR %d of %d  ·  camera %d/%d',
                 min(($p['done'] ?? 0) + 1, $p['total'] ?? 0), $p['total'] ?? 0,
-                $p['cam_done'] ?? 0, $p['cam_total'] ?? 0, $p['percent']));
+                $p['cam_done'] ?? 0, $p['cam_total'] ?? 0));
             $this->line('  Now     : ' . ($p['current'] ?? '-'));
             $this->line('  Started : ' . ($p['started_at'] ?? '-') . (isset($p['finished_at']) ? '   Finished: ' . $p['finished_at'] : ''));
         }

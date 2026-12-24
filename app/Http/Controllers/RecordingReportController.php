@@ -109,7 +109,15 @@ class RecordingReportController extends Controller
             }
         }
 
-        return response()->json(['all' => SyncProgress::all()->get(), 'nvrs' => $nvrs]);
+        // Overall recording data collected (same numbers as: php artisan app:sync-progress)
+        $overall = DB::table('camera_details')->selectRaw('
+            COUNT(DISTINCT live_stream_id) nvr_total,
+            COUNT(DISTINCT CASE WHEN rec_checked_at IS NOT NULL THEN live_stream_id END) nvr_done,
+            COUNT(*) cam_total,
+            SUM(rec_checked_at IS NOT NULL) cam_done
+        ')->first();
+
+        return response()->json(['all' => SyncProgress::all()->get(), 'nvrs' => $nvrs, 'overall' => $overall]);
     }
 
     /** Start app:sync-camera-details in the background: all NVRs, or one with live_stream_id. */
