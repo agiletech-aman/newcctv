@@ -77,7 +77,8 @@ class RecordingService
 
             $this->save($nvr, $cam, $data + ['rec_checked_at' => $now]);
             $rows++;
-            if ($onCamera) $onCamera($rows, $total);
+            // Callback returns false to stop (Stop button on the report page)
+            if ($onCamera && $onCamera($rows, $total) === false) break;
         }
 
         return $rows;

@@ -22,6 +22,9 @@
                         <button type="button" class="btn btn-success btn-sm" id="resyncAll">
                             <i class="fas fa-sync-alt"></i> Resync All
                         </button>
+                        <button type="button" class="btn btn-danger btn-sm sync-stop" id="stopAll" style="display:none;">
+                            <i class="fas fa-stop"></i> Stop Sync
+                        </button>
                     </div>
                 </div>
             </div>
@@ -207,6 +210,11 @@
         </div>
         <div class="small text-muted text-truncate" id="syncCurrent"></div>
         <div class="small text-muted" id="syncCounts"></div>
+        <div class="text-end mt-2">
+            <button type="button" class="btn btn-outline-danger btn-sm sync-stop" id="stopWidget">
+                <i class="fas fa-stop"></i> Stop
+            </button>
+        </div>
     </div>
 </div>
 
@@ -323,6 +331,7 @@ document.addEventListener('DOMContentLoaded', function () {
     // ── Live sync status ──
     const STATUS_URL = "{{ route('reports.recording.status') }}";
     const RESYNC_URL = "{{ route('reports.recording.resync') }}";
+    const STOP_URL   = "{{ route('reports.recording.stop') }}";
     const CSRF       = "{{ csrf_token() }}";
     const pageIds    = $('tr[data-nvr]').map((_, el) => $(el).data('nvr')).get();
     let wasRunning   = false;
@@ -339,10 +348,17 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#resyncAll').prop('disabled', busy)
             .html(busy ? '<i class="fas fa-spinner fa-spin"></i> Syncing…' : '<i class="fas fa-sync-alt"></i> Resync All');
 
+        const stopping = busy && !!p.stop_requested;
+        $('#stopAll').toggle(busy);
+        $('.sync-stop').prop('disabled', stopping)
+            .html(stopping ? '<i class="fas fa-spinner fa-spin"></i> Stopping…' : '<i class="fas fa-stop"></i> Stop');
+        $('#stopAll').html(stopping ? '<i class="fas fa-spinner fa-spin"></i> Stopping…' : '<i class="fas fa-stop"></i> Stop Sync');
+
         if (busy) {
             const pct = p.percent || 0;
             $('#syncWidget').show();
-            $('#syncTitle').text(p.status === 'queued' ? 'Starting sync…'
+            $('#syncTitle').text(stopping ? 'Stopping after current camera…'
+                : p.status === 'queued' ? 'Starting sync…'
                 : 'Syncing cameras' + (p.source === 'manual' ? ' (manual)' : ''));
             $('#syncPercent').text(pct.toFixed(1) + '%');
             $('#syncBar').css('width', pct + '%');
@@ -362,8 +378,8 @@ document.addEventListener('DOMContentLoaded', function () {
         else if (busy && p.started_at) info = 'Sync running since ' + p.started_at.substring(0, 16);
         $('#syncLastInfo').text(info);
 
-        if (wasRunning && !busy && p.status === 'finished') {
-            toast('Sync finished — reloading data…');
+        if (wasRunning && !busy && (p.status === 'finished' || p.status === 'stopped')) {
+            toast(p.status === 'stopped' ? 'Sync stopped — reloading data…' : 'Sync finished — reloading data…');
             setTimeout(() => window.location.reload(), 1500);
         }
         wasRunning = busy;
@@ -374,11 +390,16 @@ document.addEventListener('DOMContentLoaded', function () {
             const n = nvrs[id];
             const busy = !!(n && n.running);
             const $btn = $(`.resync-nvr[data-id="${id}"]`);
-            $btn.prop('disabled', busy).html(busy
-                ? `<i class="fas fa-spinner fa-spin"></i>${n.percent ? ' ' + Math.round(n.percent) + '%' : ''}`
-                : '<i class="fas fa-sync-alt"></i>');
+            const stopping = busy && n.stopping;
+            $btn.data('running', busy)
+                .toggleClass('btn-warning', !busy).toggleClass('btn-danger', busy)
+                .prop('disabled', stopping)
+                .attr('title', busy ? 'Stop this resync' : 'Resync this NVR')
+                .html(stopping ? '<i class="fas fa-spinner fa-spin"></i>'
+                    : busy ? `<i class="fas fa-stop"></i>${n.percent ? ' ' + Math.round(n.percent) + '%' : ''}`
+                    : '<i class="fas fa-sync-alt"></i>');
             if (rowRunning[id] && !busy) {
-                toast('Resync finished for ' + $btn.data('name') + ' — reloading…');
+                toast((n && n.status === 'stopped' ? 'Resync stopped for ' : 'Resync finished for ') + $btn.data('name') + ' — reloading…');
                 setTimeout(() => window.location.reload(), 1500);
             }
             rowRunning[id] = busy;
@@ -404,8 +425,25 @@ document.addEventListener('DOMContentLoaded', function () {
         resync({}, $(this));
     });
 
+    function stop(data, $btn) {
+        $btn.prop('disabled', true);
+        $.post(STOP_URL, Object.assign({ _token: CSRF }, data))
+            .done(res => toast(res.message))
+            .fail(xhr => { toast(xhr.responseJSON?.message || 'Could not stop the sync.', false); $btn.prop('disabled', false); });
+    }
+
     $(document).on('click', '.resync-nvr', function () {
-        resync({ live_stream_id: $(this).data('id') }, $(this));
+        const $btn = $(this);
+        if ($btn.data('running')) {
+            if (confirm('Stop the resync of ' + $btn.data('name') + '?')) stop({ live_stream_id: $btn.data('id') }, $btn);
+        } else {
+            resync({ live_stream_id: $btn.data('id') }, $btn);
+        }
+    });
+
+    $(document).on('click', '.sync-stop', function () {
+        if (!confirm('Stop the running sync? It stops after the current camera; data saved so far is kept.')) return;
+        stop({}, $(this));
     });
 });
 </script>

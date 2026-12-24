@@ -32,6 +32,9 @@ class SyncCameraDetails extends Command
                 return 1;
             }
             $this->progress = SyncProgress::nvr($nvr->id);
+            if ($this->option('source') === 'manual' && $this->progress->stopRequested()) {
+                return 0; // stopped from the page before it started
+            }
             if ($this->progress->isRunning()) {
                 $this->warn("sync for id={$id} is already running");
                 return 0;
@@ -42,7 +45,7 @@ class SyncCameraDetails extends Command
                 $result = $svc->syncOne($nvr);
                 $this->reportResult($nvr, $result);
                 $this->syncRecording($rec, $nvr, $result);
-                $this->progress->finish();
+                $this->progress->finish($this->progress->stopRequested() ? 'stopped' : 'finished');
             } catch (\Throwable $e) {
                 $this->progress->finish('failed');
                 throw $e;
@@ -52,6 +55,9 @@ class SyncCameraDetails extends Command
 
         // Only one full run at a time: the scheduler and the "Resync" button share this guard.
         $this->progress = SyncProgress::all();
+        if ($this->option('source') === 'manual' && $this->progress->stopRequested()) {
+            return 0; // stopped from the page before it started
+        }
         if ($this->progress->isRunning()) {
             $this->line('another app:sync-camera-details run is in progress — skipping');
             return 0;
@@ -82,6 +88,12 @@ class SyncCameraDetails extends Command
                 'skipped' => $skipped++,
                 'error'   => $errored++,
             };
+
+            if ($this->progress->stopRequested()) {
+                $this->progress->finish('stopped');
+                $this->warn("stopped by user after {$nvr->wh_name}");
+                return 0;
+            }
         }
         } catch (\Throwable $e) {
             $this->progress->finish('failed');
@@ -114,7 +126,10 @@ class SyncCameraDetails extends Command
         try {
             $started = microtime(true);
             $count   = $rec->syncNvr($nvr, (bool) $this->option('recording-full'),
-                fn(int $done, int $total) => $this->progress?->camera($done, $total));
+                function (int $done, int $total) {
+                    $this->progress?->camera($done, $total);
+                    return !$this->progress?->stopRequested();
+                });
             $this->line(sprintf('          recording -> %d cameras (%.0fs)', $count, microtime(true) - $started));
         } catch (\Throwable $e) {
             $this->line("<error>          recording failed</error> -> " . $e->getMessage());

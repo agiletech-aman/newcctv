@@ -79,6 +79,7 @@ class SyncProgress
             'current'    => null,
             'cam_done'   => 0,
             'cam_total'  => 0,
+            'stop_requested' => false,
         ]);
     }
 
@@ -92,12 +93,23 @@ class SyncProgress
         $this->merge(['cam_done' => $done, 'cam_total' => $total]);
     }
 
+    /** Ask the running command to stop; it checks this after every camera. */
+    public function requestStop(): void
+    {
+        $this->merge(['stop_requested' => true]);
+    }
+
+    public function stopRequested(): bool
+    {
+        return (bool) (Cache::get($this->key, [])['stop_requested'] ?? false);
+    }
+
     public function finish(string $status = 'finished'): void
     {
         $p = Cache::get($this->key, []);
         $this->merge([
             'status'      => $status,
-            'done'        => $p['total'] ?? 0,
+            'done'        => $status === 'finished' ? ($p['total'] ?? 0) : ($p['done'] ?? 0),
             'current'     => null,
             'finished_at' => now()->toDateTimeString(),
         ]);

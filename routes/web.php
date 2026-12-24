@@ -110,6 +110,7 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/reports/recording', [\App\Http\Controllers\RecordingReportController::class, 'show'])->name('reports.recording');
     Route::get('/reports/recording/sync-status', [\App\Http\Controllers\RecordingReportController::class, 'syncStatus'])->name('reports.recording.status');
     Route::post('/reports/recording/resync', [\App\Http\Controllers\RecordingReportController::class, 'resync'])->name('reports.recording.resync');
+    Route::post('/reports/recording/stop', [\App\Http\Controllers\RecordingReportController::class, 'stop'])->name('reports.recording.stop');
     Route::get('/current-status/export', [CurrentCameraStatusController::class, 'export'])->name('current.status.export');
 });
 

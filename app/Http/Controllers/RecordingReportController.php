@@ -103,6 +103,7 @@ class RecordingReportController extends Controller
                     'running'     => $p['busy'],
                     'status'      => $p['status'],
                     'percent'     => $p['percent'],
+                    'stopping'    => !empty($p['stop_requested']),
                     'finished_at' => $p['finished_at'] ?? null,
                 ];
             }
@@ -135,6 +136,28 @@ class RecordingReportController extends Controller
                 ? 'Resync started for ' . LiveStream::find($id)->wh_name . '.'
                 : 'Resync started for all NVRs.',
         ]);
+    }
+
+    /** Stop a running sync (all NVRs, or one with live_stream_id). It stops after the current camera. */
+    public function stop(Request $request)
+    {
+        $request->validate(['live_stream_id' => 'nullable|integer']);
+        $id       = $request->input('live_stream_id');
+        $progress = $id ? SyncProgress::nvr((int) $id) : SyncProgress::all();
+        $p        = $progress->get();
+
+        if (!$p['busy']) {
+            return response()->json(['success' => false, 'message' => 'No sync is running.'], 409);
+        }
+
+        if ($p['status'] === 'queued') {
+            $progress->requestStop();      // process may still start: it will see the flag and stop
+            $progress->finish('stopped');
+        } else {
+            $progress->requestStop();
+        }
+
+        return response()->json(['success' => true, 'message' => 'Stopping… the sync stops after the current camera.']);
     }
 
     /** Run an artisan command detached from the web request. */
