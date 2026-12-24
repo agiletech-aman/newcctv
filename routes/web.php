@@ -107,6 +107,7 @@ Route::middleware(['auth'])->group(function () {
     Route::get('/reports/camera/export', [CameraReportController::class, 'export'])->name('reports.camera.export');
     Route::get('/reports/monthly/export',[CameraReportController::class, 'exportMonthly'])->name('reports.monthly.export');
     Route::get('/current-status', [CurrentCameraStatusController::class, 'show'])->name('current.status');
+    Route::get('/reports/recording', [\App\Http\Controllers\RecordingReportController::class, 'show'])->name('reports.recording');
     Route::get('/current-status/export', [CurrentCameraStatusController::class, 'export'])->name('current.status.export');
 });
 

@@ -1,0 +1,277 @@
+@extends('admin.admin_master')
+@section('admin')
+
+@php
+    $dur = function ($m) {
+        $m = (int) $m;
+        $d = intdiv($m, 1440); $h = intdiv($m % 1440, 60); $mm = $m % 60;
+        return ($d ? "{$d}d " : '') . ($d || $h ? "{$h}h " : '') . "{$mm}m";
+    };
+    $fmt = fn($v) => $v ? \Carbon\Carbon::parse($v)->format('d M Y, H:i') : '-';
+@endphp
+
+<div class="page-content">
+    <div class="container-fluid">
+
+        <div class="row">
+            <div class="col-12">
+                <div class="page-title-box d-sm-flex align-items-center justify-content-between">
+                    <h4 class="mb-sm-0">NVR Recording Report</h4>
+                </div>
+            </div>
+        </div>
+
+        {{-- Summary cards --}}
+        <div class="row mb-3">
+            @foreach ([
+                ['NVRs', $totals->nvrs, 'bg-primary'],
+                ['Cameras', $totals->cams, 'bg-secondary'],
+                ['Recording Checked', $totals->checked, 'bg-info'],
+                ['Recording OK', $totals->ok, 'bg-success'],
+                ['No Recording', $totals->no_rec, 'bg-dark'],
+                ['Error', $totals->err, 'bg-danger'],
+            ] as [$label, $value, $bg])
+            <div class="col-md-2 col-sm-4 col-6 mb-2">
+                <div class="card text-white {{ $bg }} text-center mb-0">
+                    <div class="card-body p-2">
+                        <h4 class="mb-0 text-white">{{ number_format($value) }}</h4>
+                        <small>{{ $label }}</small>
+                    </div>
+                </div>
+            </div>
+            @endforeach
+        </div>
+
+        <div class="card">
+            <div class="card-body">
+
+                {{-- Filters --}}
+                <form method="GET" action="{{ route('reports.recording') }}" class="row g-2 align-items-end mb-3">
+                    <div class="col-md-2">
+                        <label class="form-label mb-0 small">Region</label>
+                        <select name="region" class="form-select form-select-sm">
+                            <option value="">All Regions</option>
+                            @foreach ($regions as $r)
+                                <option value="{{ $r }}" @selected(($filters['region'] ?? '') === $r)>{{ $r }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label mb-0 small">Warehouse</label>
+                        <input type="text" name="warehouse" value="{{ $filters['warehouse'] ?? '' }}"
+                               class="form-control form-control-sm" placeholder="Search warehouse">
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label mb-0 small">Type</label>
+                        <select name="type" class="form-select form-select-sm">
+                            <option value="">All</option>
+                            <option value="NVR" @selected(($filters['type'] ?? '') === 'NVR')>NVR</option>
+                            <option value="DVR" @selected(($filters['type'] ?? '') === 'DVR')>DVR</option>
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <label class="form-label mb-0 small">Status</label>
+                        <select name="status" class="form-select form-select-sm">
+                            <option value="">All</option>
+                            @foreach (['ok' => 'All OK (no gaps)', 'gaps' => 'Has Gaps', 'no_recording' => 'Has No-Recording Camera', 'error' => 'Has Error', 'pending' => 'Not Checked Yet'] as $k => $v)
+                                <option value="{{ $k }}" @selected(($filters['status'] ?? '') === $k)>{{ $v }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label mb-0 small">Min Days ≥</label>
+                        <input type="number" min="0" name="min_days" value="{{ $filters['min_days'] ?? '' }}" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label mb-0 small">Min Days ≤</label>
+                        <input type="number" min="0" name="max_days" value="{{ $filters['max_days'] ?? '' }}" class="form-control form-control-sm">
+                    </div>
+                    <div class="col-md-1">
+                        <label class="form-label mb-0 small">Per Page</label>
+                        <select name="per_page" class="form-select form-select-sm">
+                            @foreach ([25, 50, 100, 200] as $n)
+                                <option value="{{ $n }}" @selected((int) ($filters['per_page'] ?? 50) === $n)>{{ $n }}</option>
+                            @endforeach
+                        </select>
+                    </div>
+                    <div class="col-md-2">
+                        <button type="submit" class="btn btn-primary btn-sm"><i class="fas fa-filter"></i> Filter</button>
+                        <a href="{{ route('reports.recording') }}" class="btn btn-light btn-sm">Reset</a>
+                    </div>
+                </form>
+
+                <div class="table-responsive">
+                    <table class="table table-bordered table-hover table-sm align-middle mb-2">
+                        <thead class="table-light">
+                            <tr>
+                                <th>Sl</th>
+                                <th>Region</th>
+                                <th>Warehouse</th>
+                                <th>Type</th>
+                                <th>IP</th>
+                                <th class="text-center">Cameras</th>
+                                <th class="text-center">Rec. Status</th>
+                                <th>Oldest Recording</th>
+                                <th>Latest Recording</th>
+                                <th class="text-center">Days (min–max)</th>
+                                <th class="text-center">Gaps</th>
+                                <th>Gap Time</th>
+                                <th>Last Checked</th>
+                                <th>Action</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @forelse ($nvrs as $i => $n)
+                            @php
+                                $checked = (int) $n->checked;
+                                $rowClass = !$checked ? 'table-secondary' : ((int) $n->err > 0 ? 'table-danger' : ((int) $n->gaps > 0 || (int) $n->no_rec > 0 ? 'table-warning' : ''));
+                            @endphp
+                            <tr class="{{ $rowClass }}">
+                                <td>{{ $nvrs->firstItem() + $i }}</td>
+                                <td>{{ $n->ro_name }}</td>
+                                <td>{{ $n->wh_name }}</td>
+                                <td>{{ strtoupper($n->nvr_dvr) }}</td>
+                                <td><small>{{ $n->static_ip }}:{{ $n->http_port ?: $n->port }}</small></td>
+                                <td class="text-center">{{ (int) $n->cams }}</td>
+                                <td class="text-center">
+                                    @if (!$checked)
+                                        <span class="badge bg-secondary">Not checked</span>
+                                    @else
+                                        <span class="badge bg-success" title="Recording OK">✔ {{ (int) $n->ok }}</span>
+                                        @if ($n->no_rec > 0)<span class="badge bg-dark" title="No recording">✘ {{ (int) $n->no_rec }}</span>@endif
+                                        @if ($n->err > 0)<span class="badge bg-danger" title="Error">! {{ (int) $n->err }}</span>@endif
+                                        @if ($checked < (int) $n->cams)<span class="badge bg-light text-dark" title="Not checked yet">… {{ $n->cams - $checked }}</span>@endif
+                                    @endif
+                                </td>
+                                <td><small>{{ $fmt($n->oldest) }}</small></td>
+                                <td><small>{{ $fmt($n->latest) }}</small></td>
+                                <td class="text-center">
+                                    @if ($n->min_days !== null)
+                                        {{ $n->min_days }}{{ $n->max_days != $n->min_days ? '–' . $n->max_days : '' }}
+                                    @else - @endif
+                                </td>
+                                <td class="text-center">{{ $checked ? (int) $n->gaps : '-' }}</td>
+                                <td><small>{{ $n->gap_minutes ? $dur($n->gap_minutes) : '-' }}</small></td>
+                                <td><small>{{ $n->last_checked ? \Carbon\Carbon::parse($n->last_checked)->diffForHumans() : 'Never' }}</small></td>
+                                <td>
+                                    <button type="button" class="btn btn-primary btn-sm view-recording"
+                                            data-id="{{ $n->id }}" data-name="{{ $n->wh_name }} ({{ $n->ro_name }})" title="Camera recording">
+                                        <i class="fas fa-eye"></i>
+                                    </button>
+                                </td>
+                            </tr>
+                            @empty
+                            <tr><td colspan="14" class="text-center text-muted py-4">No NVR matches these filters.</td></tr>
+                            @endforelse
+                        </tbody>
+                    </table>
+                </div>
+
+                <div class="d-flex justify-content-between align-items-center flex-wrap">
+                    <small class="text-muted">
+                        Showing {{ $nvrs->firstItem() ?? 0 }}–{{ $nvrs->lastItem() ?? 0 }} of {{ $nvrs->total() }} NVRs
+                    </small>
+                    {{ $nvrs->links('pagination::bootstrap-5') }}
+                </div>
+            </div>
+        </div>
+
+    </div>
+</div>
+
+{{-- Camera recording modal --}}
+<div class="modal fade" id="recordingModal" tabindex="-1" aria-hidden="true">
+    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="fas fa-video me-2"></i>Recording — <span id="recNvrName"></span></h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
+            </div>
+            <div class="modal-body">
+                <div id="recLoader" class="text-center py-5"><i class="fas fa-spinner fa-spin fa-2x"></i></div>
+                <div id="recError" class="alert alert-danger" style="display:none;"></div>
+                <div class="table-responsive">
+                    <table class="table table-sm table-bordered align-middle mb-0" id="recTable" style="display:none;">
+                        <thead class="table-light">
+                            <tr>
+                                <th>CH</th><th>Camera</th><th>IP</th><th>Online</th>
+                                <th>Rec. From</th><th>Rec. To</th><th>Days</th><th>Recorded</th>
+                                <th>Gaps</th><th>Gap Time</th><th>Checked</th>
+                            </tr>
+                        </thead>
+                        <tbody id="recBody"></tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', function () {
+    const esc = v => $('<div>').text(v ?? '').html();
+    const dt  = v => v ? esc(String(v).substring(0, 16)) : '-';
+    const dur = m => {
+        m = Math.round(+m || 0);
+        const d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60), mm = m % 60;
+        return (d ? d + 'd ' : '') + (d || h ? h + 'h ' : '') + mm + 'm';
+    };
+
+    function render(list) {
+        const rows = list.map((c, i) => {
+            const online = Number(c.online) === 1
+                ? '<span class="badge bg-success">Online</span>' : '<span class="badge bg-danger">Offline</span>';
+
+            let note = '';
+            if (c.rec_status === 'error') note = `<span class="badge bg-danger" title="${esc(c.rec_error)}">Error</span>`;
+            else if (c.rec_status === 'no_recording') note = '<span class="badge bg-dark">No Recording</span>';
+            else if (!c.rec_status) note = '<span class="text-muted small">Not checked</span>';
+
+            const gapBtn = c.rec_gap_count > 0
+                ? `<a href="#" class="badge bg-warning text-dark rec-gap-toggle" data-i="${i}">${c.rec_gap_count} ▾</a>`
+                : (c.rec_status === 'ok' ? '<span class="badge bg-success">0</span>' : '-');
+
+            const gaps = (c.rec_gaps || []).map((g, n) =>
+                `<tr><td>${n + 1}</td><td>${esc(g.start)}</td><td>${esc(g.end)}</td><td>${dur(g.minutes)}</td></tr>`).join('');
+
+            return `<tr>
+                <td>${esc(c.channel_no)}</td>
+                <td>${esc(c.camera_name) || '-'}</td>
+                <td>${esc(c.device_ip) || '-'}</td>
+                <td>${online}</td>
+                ${note ? `<td colspan="2">${note}</td>` : `<td>${dt(c.rec_from)}</td><td>${dt(c.rec_to)}</td>`}
+                <td>${c.rec_days || 0}</td>
+                <td>${dur(c.rec_minutes)}</td>
+                <td>${gapBtn}</td>
+                <td>${c.rec_gap_minutes ? dur(c.rec_gap_minutes) : '-'}</td>
+                <td><small>${dt(c.rec_checked_at)}</small></td>
+            </tr>` + (gaps ? `<tr class="rec-gaps-${i}" style="display:none;"><td></td><td colspan="10">
+                <table class="table table-sm table-bordered mb-0">
+                    <thead><tr><th>#</th><th>Gap Start</th><th>Gap End</th><th>Duration</th></tr></thead>
+                    <tbody>${gaps}</tbody>
+                </table></td></tr>` : '');
+        }).join('');
+
+        $('#recBody').html(rows || '<tr><td colspan="11" class="text-center text-muted">No cameras found.</td></tr>');
+        $('#recTable').show();
+    }
+
+    $(document).on('click', '.view-recording', function () {
+        $('#recNvrName').text($(this).data('name'));
+        $('#recLoader').show(); $('#recTable, #recError').hide(); $('#recBody').empty();
+        bootstrap.Modal.getOrCreateInstance(document.getElementById('recordingModal')).show();
+
+        $.getJSON("{{ route('live_stream.camera.details') }}", { live_stream_id: $(this).data('id') })
+            .done(res => render(res.data || []))
+            .fail(xhr => $('#recError').text(xhr.responseJSON?.message || 'Unable to load camera details.').show())
+            .always(() => $('#recLoader').hide());
+    });
+
+    $(document).on('click', '.rec-gap-toggle', function (e) {
+        e.preventDefault();
+        $('.rec-gaps-' + $(this).data('i')).toggle();
+    });
+});
+</script>
+
+@endsection

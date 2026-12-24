@@ -23,6 +23,13 @@
                 </li>
 
                 <li>
+                    <a href="{{ route('reports.recording') }}" class="waves-effect">
+                        <i class="ri-video-line"></i>
+                        <span>Recording Report</span>
+                    </a>
+                </li>
+
+                <li>
                     <a href="javascript: void(0);" class="has-arrow waves-effect">
                         <i class="ri-mail-send-line"></i>
                         <span>Live Stream </span>
