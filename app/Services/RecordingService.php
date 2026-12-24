@@ -51,6 +51,15 @@ class RecordingService
             };
         } catch (\Throwable $e) {
             Log::error("Recording sync [{$nvr->wh_name}] camera list failed: " . $e->getMessage());
+
+            // NVR not reachable: mark its cameras so the report shows it. Earlier
+            // from/to/gap data is kept and the next run continues from it.
+            DB::table('camera_details')->where('live_stream_id', $nvr->id)->update([
+                'rec_status'     => 'error',
+                'rec_error'      => Str::limit('NVR not reachable: ' . $e->getMessage(), 250),
+                'rec_checked_at' => now(),
+                'updated_at'     => now(),
+            ]);
             throw $e;
         }
 
@@ -67,7 +76,8 @@ class RecordingService
             $now = now();
 
             try {
-                $data = (!$full && $old && $old->rec_status === 'ok' && $old->rec_to)
+                // Continue from earlier data (also after a temporary error), else read full history
+                $data = (!$full && $old && in_array($old->rec_status, ['ok', 'error'], true) && $old->rec_to && $old->rec_from)
                     ? $this->incremental($nvr, $type, $cam['channel'], $old, $now)
                     : $this->fullScan($nvr, $type, $cam['channel'], $now);
             } catch (\Throwable $e) {
