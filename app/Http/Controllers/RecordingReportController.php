@@ -131,7 +131,7 @@ class RecordingReportController extends Controller
             return response()->json(['success' => false, 'message' => 'A sync is already running.'], 409);
         }
 
-        $args = ['app:sync-camera-details', '--recording-every=0', '--source=manual'];
+        $args = ['app:sync-camera-details', '--only-recording', '--recording-every=0', '--source=manual'];
         if ($id) $args[] = '--id=' . (int) $id;
 
         // Mark as queued first, so the page shows the loader before the process reports in
@@ -223,7 +223,7 @@ class RecordingReportController extends Controller
     {
         $php     = $this->phpCli();
         $artisan = base_path('artisan');
-        $log     = storage_path('logs/camera-sync.log');
+        $log     = storage_path('logs/recording-sync.log');
         $argStr  = implode(' ', array_map('escapeshellarg', $args));
 
         if (PHP_OS_FAMILY === 'Windows') {

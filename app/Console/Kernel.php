@@ -18,8 +18,14 @@ class Kernel extends ConsoleKernel
 //$schedule->command('app:sync-live-stream-status')->everyFiveMinutes()->withoutOverlapping();
 
 //$schedule->command('app:sync-live-stream-status-combined')->everyFiveMinutes()->withoutOverlapping();
-$schedule->command('app:sync-camera-details')->everyTwoMinutes()->withoutOverlapping()
+// Camera status (online/offline, names, IPs) — fast, every 2 minutes
+$schedule->command('app:sync-camera-details --no-recording')->everyTwoMinutes()->withoutOverlapping()
     ->appendOutputTo(storage_path('logs/camera-sync.log'));
+
+// Recording from/to + gaps — separate cron so a long recording read never delays the status sync.
+// Starts every 5 minutes if not already running; each NVR is re-read at most once an hour.
+$schedule->command('app:sync-camera-details --only-recording')->everyFiveMinutes()->withoutOverlapping()
+    ->appendOutputTo(storage_path('logs/recording-sync.log'));
         $schedule->command('report:send-monthly-camera')
             ->monthlyOn(28, '09:00');
 

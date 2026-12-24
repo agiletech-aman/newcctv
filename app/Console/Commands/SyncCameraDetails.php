@@ -14,7 +14,8 @@ class SyncCameraDetails extends Command
     protected $signature = 'app:sync-camera-details
         {--id= : sync single live_stream id}
         {--wh= : filter by wh_name partial match}
-        {--no-recording : skip the recording (from/to + gaps) sync}
+        {--no-recording : camera status only, skip the recording (from/to + gaps) sync}
+        {--only-recording : recording (from/to + gaps) only, skip the camera status sync}
         {--recording-full : re-read the complete recording history instead of only new recording}
         {--recording-every=60 : minutes between recording syncs of the same NVR (0 = every run)}
         {--source=schedule : who started the run (schedule | manual), shown on the report page}';
@@ -42,8 +43,7 @@ class SyncCameraDetails extends Command
             $this->progress->start(1, $this->option('source'));
             $this->progress->nvrStarted(0, "{$nvr->wh_name} ({$nvr->ro_name})");
             try {
-                $result = $svc->syncOne($nvr);
-                $this->reportResult($nvr, $result);
+                $result = $this->syncStatus($svc, $nvr);
                 $this->syncRecording($rec, $nvr, $result);
                 $this->progress->finish($this->progress->stopRequested() ? 'stopped' : 'finished');
             } catch (\Throwable $e) {
@@ -53,7 +53,11 @@ class SyncCameraDetails extends Command
             return 0;
         }
 
-        // Only one full run at a time: the scheduler and the "Resync" button share this guard.
+        if ($this->option('no-recording')) {
+            return $this->statusOnly($svc);
+        }
+
+        // Only one recording run at a time: the scheduler and the "Resync" button share this guard.
         $this->progress = SyncProgress::all();
         if ($this->option('source') === 'manual' && $this->progress->stopRequested()) {
             return 0; // stopped from the page before it started
@@ -64,6 +68,9 @@ class SyncCameraDetails extends Command
         }
 
         $query = LiveStream::query();
+        if ($this->option('only-recording')) {
+            $query->whereIn(DB::raw('UPPER(nvr_dvr)'), ['NVR', 'DVR']);
+        }
         if ($wh = $this->option('wh')) {
             $query->where('wh_name', 'like', "%{$wh}%");
         }
@@ -80,8 +87,7 @@ class SyncCameraDetails extends Command
         try {
         foreach ($streams->values() as $index => $nvr) {
             $this->progress->nvrStarted($index, "{$nvr->wh_name} ({$nvr->ro_name})");
-            $result = $svc->syncOne($nvr);
-            $this->reportResult($nvr, $result);
+            $result = $this->syncStatus($svc, $nvr);
             $this->syncRecording($rec, $nvr, $result);
             match ($result['status']) {
                 'ok'      => $ok++,
@@ -100,6 +106,40 @@ class SyncCameraDetails extends Command
             throw $e;
         }
         $this->progress->finish();
+
+        $this->info("done: {$ok} ok, {$skipped} skipped, {$errored} errored");
+        return 0;
+    }
+
+    /** Camera status sync (skipped with --only-recording). */
+    protected function syncStatus(CameraDetailsSyncService $svc, LiveStream $nvr): array
+    {
+        if ($this->option('only-recording')) {
+            return ['status' => 'ok', 'channels' => null];
+        }
+        $result = $svc->syncOne($nvr);
+        $this->reportResult($nvr, $result);
+        return $result;
+    }
+
+    /** --no-recording: camera status for all NVRs, nothing else (the 2-minute cron). */
+    protected function statusOnly(CameraDetailsSyncService $svc): int
+    {
+        $query = LiveStream::query();
+        if ($wh = $this->option('wh')) {
+            $query->where('wh_name', 'like', "%{$wh}%");
+        }
+
+        $ok = 0; $skipped = 0; $errored = 0;
+        foreach ($query->get() as $nvr) {
+            $result = $svc->syncOne($nvr);
+            $this->reportResult($nvr, $result);
+            match ($result['status']) {
+                'ok'      => $ok++,
+                'skipped' => $skipped++,
+                'error'   => $errored++,
+            };
+        }
 
         $this->info("done: {$ok} ok, {$skipped} skipped, {$errored} errored");
         return 0;
@@ -130,10 +170,17 @@ class SyncCameraDetails extends Command
                     $this->progress?->camera($done, $total);
                     return !$this->progress?->stopRequested();
                 });
-            $this->line(sprintf('          recording -> %d cameras (%.0fs)', $count, microtime(true) - $started));
+            $this->line(sprintf('%s recording -> %d cameras (%.0fs)', $this->recLabel($nvr), $count, microtime(true) - $started));
         } catch (\Throwable $e) {
-            $this->line("<error>          recording failed</error> -> " . $e->getMessage());
+            $this->line($this->recLabel($nvr) . " <error>recording failed</error> -> " . $e->getMessage());
         }
+    }
+
+    protected function recLabel(LiveStream $nvr): string
+    {
+        return $this->option('only-recording')
+            ? '[' . now()->format('H:i:s') . "] {$nvr->wh_name} ({$nvr->ro_name}) id={$nvr->id}"
+            : '         ';
     }
 
     protected function reportResult(LiveStream $nvr, array $result): void
