@@ -141,13 +141,24 @@ class RecordingReportController extends Controller
     /** Stop a running sync (all NVRs, or one with live_stream_id). It stops after the current camera. */
     public function stop(Request $request)
     {
-        $request->validate(['live_stream_id' => 'nullable|integer']);
+        $request->validate(['live_stream_id' => 'nullable|integer', 'force' => 'nullable|boolean']);
         $id       = $request->input('live_stream_id');
         $progress = $id ? SyncProgress::nvr((int) $id) : SyncProgress::all();
         $p        = $progress->get();
 
         if (!$p['busy']) {
             return response()->json(['success' => false, 'message' => 'No sync is running.'], 409);
+        }
+
+        // Force Stop: the run did not react to the stop flag (e.g. started with older code) -> kill it
+        if ($request->boolean('force')) {
+            $killed = $this->killSync($p['pid'] ?? null, $id ? (int) $id : null);
+            $progress->requestStop();
+            $progress->finish('stopped');
+            return response()->json([
+                'success' => true,
+                'message' => $killed ? "Sync force-stopped ({$killed} process killed)." : 'Sync marked as stopped (process not found).',
+            ]);
         }
 
         if ($p['status'] === 'queued') {
@@ -158,6 +169,45 @@ class RecordingReportController extends Controller
         }
 
         return response()->json(['success' => true, 'message' => 'Stopping… the sync stops after the current camera.']);
+    }
+
+    /**
+     * Kill a sync process: by its saved PID, else (runs started before PIDs were saved)
+     * by matching its command line. Returns how many processes were killed.
+     */
+    private function killSync(?int $pid, ?int $nvrId): int
+    {
+        $pids = [];
+        if ($pid) {
+            $pids[] = $pid;
+        } elseif (PHP_OS_FAMILY !== 'Windows') {
+            exec('pgrep -f ' . escapeshellarg('artisan app:sync-camera-details'), $out);
+            foreach ($out as $line) {
+                $p = (int) trim($line);
+                if (!$p) continue;
+                $cmd = @file_get_contents("/proc/{$p}/cmdline");
+                if ($cmd === false) continue;
+                $cmd = str_replace("\0", ' ', $cmd);
+                $isNvrRun = str_contains($cmd, '--id=');
+                if ($nvrId ? str_contains($cmd, "--id={$nvrId}") : !$isNvrRun) {
+                    $pids[] = $p;
+                }
+            }
+        }
+
+        $killed = 0;
+        foreach (array_unique($pids) as $p) {
+            if ($p === getmypid()) continue;
+            if (PHP_OS_FAMILY === 'Windows') {
+                exec('taskkill /F /PID ' . (int) $p, $o, $code);
+            } elseif (function_exists('posix_kill')) {
+                $code = posix_kill($p, 15) ? 0 : 1; // SIGTERM
+            } else {
+                exec('kill ' . (int) $p, $o, $code);
+            }
+            if ($code === 0) $killed++;
+        }
+        return $killed;
     }
 
     /** Run an artisan command detached from the web request. */

@@ -80,6 +80,7 @@ class SyncProgress
             'cam_done'   => 0,
             'cam_total'  => 0,
             'stop_requested' => false,
+            'pid'        => getmypid(),
         ]);
     }
 
