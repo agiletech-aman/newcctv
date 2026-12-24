@@ -18,7 +18,8 @@ class Kernel extends ConsoleKernel
 //$schedule->command('app:sync-live-stream-status')->everyFiveMinutes()->withoutOverlapping();
 
 //$schedule->command('app:sync-live-stream-status-combined')->everyFiveMinutes()->withoutOverlapping();
-$schedule->command('app:sync-camera-details')->everyTwoMinutes()->withoutOverlapping();
+$schedule->command('app:sync-camera-details')->everyTwoMinutes()->withoutOverlapping()
+    ->appendOutputTo(storage_path('logs/camera-sync.log'));
         $schedule->command('report:send-monthly-camera')
             ->monthlyOn(28, '09:00');
 
