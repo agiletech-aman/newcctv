@@ -56,7 +56,7 @@ class RecordingService
 
         $existing = DB::table('camera_details')
             ->where('live_stream_id', $nvr->id)
-            ->get(['channel_no', 'rec_from', 'rec_to', 'rec_gaps', 'rec_status'])
+            ->get(['channel_no', 'rec_from', 'rec_to', 'rec_gaps', 'rec_status', 'rec_checked_at'])
             ->keyBy('channel_no');
 
         $rows = 0;
@@ -108,12 +108,18 @@ class RecordingService
         $oldFrom = Carbon::parse($old->rec_from);
         $oldTo   = Carbon::parse($old->rec_to);
 
-        // Oldest recording still on the NVR (moves forward as the disk overwrites)
-        $first  = $this->segments($nvr, $type, $channel, Carbon::create(2000, 1, 1), $now, 1);
-        if (!$first) {
-            return $this->noRecording($now);
+        // Oldest recording still on the NVR. It only moves forward when the disk
+        // overwrites (about once a day), so it is looked up once a day: on the first
+        // run of the day. Other runs keep the stored rec_from.
+        $oldest = $oldFrom;
+        $lastCheck = $old->rec_checked_at ? Carbon::parse($old->rec_checked_at) : null;
+        if (!$lastCheck || !$lastCheck->isSameDay($now)) {
+            $first = $this->segments($nvr, $type, $channel, Carbon::create(2000, 1, 1), $now, 1);
+            if (!$first) {
+                return $this->noRecording($now);
+            }
+            $oldest = $first[0][0];
         }
-        $oldest = $first[0][0];
 
         // New window, starting a little before the last known end
         $winFrom  = $oldTo->copy()->subMinutes(self::OVERLAP_MINUTES);
