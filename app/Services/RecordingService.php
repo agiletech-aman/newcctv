@@ -39,7 +39,7 @@ class RecordingService
      *
      * @return int number of cameras saved
      */
-    public function syncNvr(LiveStream $nvr, bool $full = false): int
+    public function syncNvr(LiveStream $nvr, bool $full = false, ?callable $onCamera = null): int
     {
         $type = strtolower(trim($nvr->nvr_dvr ?? ''));
 
@@ -59,7 +59,9 @@ class RecordingService
             ->get(['channel_no', 'rec_from', 'rec_to', 'rec_gaps', 'rec_status', 'rec_checked_at'])
             ->keyBy('channel_no');
 
-        $rows = 0;
+        $rows  = 0;
+        $total = count($cameras);
+        if ($onCamera) $onCamera(0, $total);
         foreach ($cameras as $cam) {
             $old = $existing[$cam['channel']] ?? null;
             $now = now();
@@ -75,6 +77,7 @@ class RecordingService
 
             $this->save($nvr, $cam, $data + ['rec_checked_at' => $now]);
             $rows++;
+            if ($onCamera) $onCamera($rows, $total);
         }
 
         return $rows;

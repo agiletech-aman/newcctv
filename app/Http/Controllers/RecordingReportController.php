@@ -2,6 +2,8 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\LiveStream;
+use App\Services\SyncProgress;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 
@@ -20,7 +22,7 @@ class RecordingReportController extends Controller
             'status'    => 'nullable|in:ok,gaps,no_recording,error,pending',
             'min_days'  => 'nullable|integer|min:0',
             'max_days'  => 'nullable|integer|min:0',
-            'per_page'  => 'nullable|in:25,50,100,200',
+            'per_page'  => 'nullable|in:10,25,50,100,200',
         ]);
 
         // Per-NVR summary of camera_details
@@ -83,5 +85,85 @@ class RecordingReportController extends Controller
             ->distinct()->orderBy('ro_name')->pluck('ro_name');
 
         return view('admin.reports.recording', compact('nvrs', 'regions', 'filters', 'totals'));
+    }
+
+    /**
+     * Live sync status, polled by the page every few seconds.
+     * ?ids[]=1&ids[]=2 also returns the per-NVR resync status of those rows.
+     */
+    public function syncStatus(Request $request)
+    {
+        $ids = array_slice(array_map('intval', (array) $request->input('ids', [])), 0, 200);
+
+        $nvrs = [];
+        foreach ($ids as $id) {
+            $p = SyncProgress::nvr($id)->get();
+            if (!empty($p['status'])) {
+                $nvrs[$id] = [
+                    'running'     => $p['busy'],
+                    'status'      => $p['status'],
+                    'percent'     => $p['percent'],
+                    'finished_at' => $p['finished_at'] ?? null,
+                ];
+            }
+        }
+
+        return response()->json(['all' => SyncProgress::all()->get(), 'nvrs' => $nvrs]);
+    }
+
+    /** Start app:sync-camera-details in the background: all NVRs, or one with live_stream_id. */
+    public function resync(Request $request)
+    {
+        $request->validate(['live_stream_id' => 'nullable|integer|exists:live_streams,id']);
+        $id = $request->input('live_stream_id');
+
+        $progress = $id ? SyncProgress::nvr((int) $id) : SyncProgress::all();
+        if ($progress->isBusy()) {
+            return response()->json(['success' => false, 'message' => 'A sync is already running.'], 409);
+        }
+
+        $args = ['app:sync-camera-details', '--recording-every=0', '--source=manual'];
+        if ($id) $args[] = '--id=' . (int) $id;
+
+        // Mark as queued first, so the page shows the loader before the process reports in
+        $progress->queue($id ? 1 : LiveStream::count());
+        $this->runInBackground($args);
+
+        return response()->json([
+            'success' => true,
+            'message' => $id
+                ? 'Resync started for ' . LiveStream::find($id)->wh_name . '.'
+                : 'Resync started for all NVRs.',
+        ]);
+    }
+
+    /** Run an artisan command detached from the web request. */
+    private function runInBackground(array $args): void
+    {
+        $php     = $this->phpCli();
+        $artisan = base_path('artisan');
+        $log     = storage_path('logs/camera-sync.log');
+        $argStr  = implode(' ', array_map('escapeshellarg', $args));
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            pclose(popen('start /B "" ' . escapeshellarg($php) . ' ' . escapeshellarg($artisan) . " {$argStr} >> " . escapeshellarg($log) . ' 2>&1', 'r'));
+        } else {
+            exec('cd ' . escapeshellarg(base_path()) . ' && nohup ' . escapeshellarg($php) . ' ' . escapeshellarg($artisan)
+                . " {$argStr} >> " . escapeshellarg($log) . ' 2>&1 &');
+        }
+    }
+
+    /** PHP CLI binary (PHP_BINARY is php-fpm / httpd under a web server). Override with PHP_CLI_PATH in .env. */
+    private function phpCli(): string
+    {
+        if ($path = env('PHP_CLI_PATH')) return $path;
+
+        if (PHP_OS_FAMILY === 'Windows') {
+            $guess = dirname(PHP_BINARY) . DIRECTORY_SEPARATOR . 'php.exe';
+            return is_file($guess) ? $guess : 'php';
+        }
+
+        $versioned = '/usr/bin/php' . PHP_MAJOR_VERSION . '.' . PHP_MINOR_VERSION;
+        return is_file($versioned) ? $versioned : '/usr/bin/php';
     }
 }
