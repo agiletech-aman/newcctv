@@ -1,0 +1,1177 @@
+<?php
+
+namespace App\Http\Controllers\Api;
+
+use App\Http\Controllers\Controller;
+use App\Models\LiveStream;
+use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
+use App\Models\LiveStreamDailySnapshot;
+use Carbon\Carbon;
+use Illuminate\Support\Facades\DB;
+
+class CameraStatusApiController extends Controller
+{
+
+
+public function camerasByWarehouseUuid($uuid)
+{
+    $warehouse = DB::table('warehouses')
+        ->where('uuid', $uuid)
+        ->first();
+    if (!$warehouse) {
+        return response()->json([
+            'success' => false,
+            'message' => 'Warehouse not found'
+        ], 404);
+    }
+
+    // Step 1: warehouse ke saare live_stream records nikalo (id + nvr_dvr + hdd_info + static_ip + http_port + last_synced_at)
+    $liveStreams = DB::table('live_streams')
+        ->where('warehouse_id', $warehouse->id)
+        ->select('id', 'nvr_dvr', 'hdd_info', 'static_ip', 'http_port', 'last_synced_at')
+        ->get();
+
+    if ($liveStreams->isEmpty()) {
+        return response()->json([
+            'success' => true,
+            'warehouse' => [
+                'id' => $warehouse->id,
+                'uuid' => $warehouse->uuid,
+                'name' => $warehouse->name,
+            ],
+            'total' => 0,
+            'online' => 0,
+            'offline' => 0,
+            'streams' => []
+        ]);
+    }
+
+    $liveStreamIds = $liveStreams->pluck('id');
+    // id => poora live_stream record (nvr_dvr + hdd_info + static_ip + http_port + last_synced_at)
+    $nvrMap = $liveStreams->keyBy('id');
+
+    // Step 2: un live_stream ids ke against camera_details se data
+    $cameras = DB::table('camera_details')
+        ->whereIn('live_stream_id', $liveStreamIds)
+        ->select(
+            'live_stream_id',
+            'channel_no',
+            'camera_name',
+            'device_ip',
+            'online'
+        )
+        ->get();
+
+    // Step 3: live_stream_id ke hisaab se group karo
+    $groupedStreams = $cameras->groupBy('live_stream_id')->map(function ($cams, $streamId) use ($nvrMap) {
+        $stream = $nvrMap->get($streamId);
+        $rawValue = strtoupper(trim($stream->nvr_dvr ?? ''));
+        if ($rawValue === 'DVR') {
+            $nvrDvrName = 'CP PLUS';
+        } elseif ($rawValue === 'NVR') {
+            $nvrDvrName = 'PRAMA';
+        } else {
+            $nvrDvrName = $stream->nvr_dvr ?? null; // koi aur value ho toh original hi rakho
+        }
+
+        return [
+            'live_stream_id' => $streamId,
+            'nvr_dvr'        => $nvrDvrName,
+            'hdd_info'       => $stream->hdd_info ? json_decode($stream->hdd_info) : null,
+            'static_ip'      => $stream->static_ip ?? null,
+            'http_port'      => $stream->http_port ?? null,
+            'last_synced'    => $stream->last_synced_at
+                ? \Carbon\Carbon::parse($stream->last_synced_at)->diffForHumans()
+                : null,
+            'cameras' => $cams->map(function ($cam) {
+                return [
+                    'channel_no'  => $cam->channel_no,
+                    'camera_name' => $cam->camera_name ?: 'Channel ' . $cam->channel_no,
+                    'device_ip'   => $cam->device_ip,
+                    'online'      => $cam->online,
+                ];
+            })->values()
+        ];
+    })->values();
+
+    return response()->json([
+        'success' => true,
+        'warehouse' => [
+            'id' => $warehouse->id,
+            'uuid' => $warehouse->uuid,
+            'name' => $warehouse->name,
+        ],
+        'total' => $cameras->count(),
+        'online' => $cameras->where('online', 1)->count(),
+        'offline' => $cameras->where('online', 0)->count(),
+        'streams' => $groupedStreams
+    ]);
+}
+    /**
+     * Base query — only NVRs with valid nvr_dvr and static_ip
+     */
+    private function baseQuery()
+    {
+        return LiveStream::whereNotNull('nvr_dvr')
+            ->where('nvr_dvr', '!=', '')
+            ->whereNotNull('static_ip')
+            ->where('static_ip', '!=', '');
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/summary
+    // =========================================================
+    public function summary(): JsonResponse
+    {
+        $totals = $this->baseQuery()
+            ->selectRaw("
+                COUNT(id)                                           as nvr_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as total_cameras,
+                COALESCE(SUM(online_cameras),  0)                   as online_cameras,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as offline_cameras,
+                SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs
+            ")->first();
+
+        $online  = (int) $totals->online_cameras;
+        $offline = (int) $totals->offline_cameras;
+        $total   = $online + $offline;
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Camera summary',
+            'generated_at' => now()->toISOString(),
+            'data'         => [
+                'nvr_count'        => (int) $totals->nvr_count,
+                'unreachable_nvrs' => (int) $totals->unreachable_nvrs,
+                'total_cameras'    => $total,
+                'online_cameras'   => $online,
+                'offline_cameras'  => $offline,
+                'unknown_cameras'  => $total - $online - $offline,
+                'online_percent'   => $total > 0
+                    ? round(($online / $total) * 100, 2)
+                    : 0,
+            ],
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/dysfunctional
+    // =========================================================
+    public function dysfunctional(): JsonResponse
+    {
+        $totals = $this->baseQuery()
+            ->selectRaw("
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0) as offline
+            ")->first();
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Camera Dysfunctional Summary',
+            'generated_at' => now()->toISOString(),
+            'data'         => [
+                'offline_cameras' => (int) $totals->offline,
+            ],
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/by-region
+    // =========================================================
+    public function byRegion(): JsonResponse
+    {
+        $rows = $this->baseQuery()
+            ->selectRaw("
+                MAX((
+                    SELECT regions.uuid
+                    FROM regions
+                    WHERE regions.name = live_streams.ro_name
+                    LIMIT 1
+                ))                                                  as uuid,
+                ro_name                                             as region,
+                COUNT(id)                                           as nvr_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as total_cameras,
+                COALESCE(SUM(online_cameras),  0)                   as online_cameras,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as offline_cameras,
+                CASE
+                    WHEN COALESCE(SUM(
+                        CASE
+                            WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                            ELSE COALESCE(channel, 0)
+                        END
+                    ), 0) > 0
+                    THEN ROUND((SUM(online_cameras) / SUM(
+                        CASE
+                            WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                            ELSE COALESCE(channel, 0)
+                        END
+                    )) * 100, 2)
+                    ELSE 0
+                END                                                 as online_percent,
+                SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs,
+                MAX(last_synced_at)                                 as last_synced_at
+            ")
+            ->groupBy('ro_name')
+            ->orderBy('ro_name')
+            ->get()
+            ->map(fn($row) => [
+                'uuid' => is_null($row->uuid) ? null : (int) $row->uuid,
+                ...$this->mapRegionRow($row),
+            ]);
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Camera stats by region',
+            'generated_at' => now()->toISOString(),
+            'data'         => $rows,
+        ]);
+    }
+
+    public function searchByRegion(Request $request): JsonResponse
+    {
+        $query   = trim($request->input('q', ''));
+        $exact   = $request->boolean('exact', false);
+        $perPage = (int) $request->input('per_page', 0); // 0 = no pagination
+
+        if (empty($query)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Query parameter "q" is required.',
+                'data'    => [],
+            ], 422);
+        }
+
+        $dbQuery = $this->baseQuery();
+
+        if ($exact) {
+            $dbQuery->where('ro_name', $query);
+        } else {
+            $dbQuery->where('ro_name', 'LIKE', "%{$query}%");
+        }
+
+        $rows = $dbQuery->selectRaw("
+                ro_name                                             as region,
+                COUNT(id)                                           as nvr_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as total_cameras,
+                COALESCE(SUM(online_cameras),  0)                   as online_cameras,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as offline_cameras,
+                CASE
+                    WHEN COALESCE(SUM(
+                        CASE
+                            WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                            ELSE COALESCE(channel, 0)
+                        END
+                    ), 0) > 0
+                    THEN ROUND((SUM(online_cameras) / SUM(
+                        CASE
+                            WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                            ELSE COALESCE(channel, 0)
+                        END
+                    )) * 100, 2)
+                    ELSE 0
+                END                                                 as online_percent,
+                SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs,
+                MAX(last_synced_at)                                 as last_synced_at
+            ")
+            ->groupBy('ro_name')
+            ->orderBy('ro_name')
+            ->get()
+            ->map(fn($row) => $this->mapRegionRow($row));
+
+        // Also get warehouses under matched regions
+        $regionNames = $rows->pluck('region')->toArray();
+
+        $warehouses = [];
+        if (!empty($regionNames)) {
+            $warehouses = $this->baseQuery()
+                ->whereIn('ro_name', $regionNames)
+                ->selectRaw("
+                    ro_name as region, wh_name as warehouse,
+                    nvr_dvr as nvr_type, static_ip,
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                        ELSE COALESCE(channel, 0)
+                    END as total_cameras,
+                    COALESCE(online_cameras, 0)   as online_cameras,
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                        ELSE COALESCE(channel, 0)
+                    END as offline_cameras,
+                    CASE WHEN (CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END) > 0
+                         THEN ROUND((online_cameras/(CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END))*100,2) ELSE 0
+                    END as online_percent,
+                    last_synced_at
+                ")
+                ->orderBy('ro_name')
+                ->orderBy('wh_name')
+                ->get()
+                ->map(fn($r) => $this->mapWarehouseRow($r));
+        }
+
+        return response()->json([
+            'success'      => true,
+            'message'      => "Region search results for \"{$query}\"",
+            'query'        => $query,
+            'match_type'   => $exact ? 'exact' : 'partial',
+            'result_count' => $rows->count(),
+            'generated_at' => now()->toISOString(),
+            'data'         => [
+                'regions'    => $rows,
+                'warehouses' => $warehouses,
+            ],
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/by-warehouse
+    // =========================================================
+    public function byWarehouse(): JsonResponse
+    {
+        $rows = $this->baseQuery()
+            ->selectRaw("
+                (
+                    SELECT warehouses.uuid
+                    FROM warehouses
+                    INNER JOIN regions
+                        ON regions.uuid = warehouses.region_uuid
+                    WHERE regions.name = live_streams.ro_name
+                      AND warehouses.name = live_streams.wh_name
+                    LIMIT 1
+                )                                                   as uuid,
+                (
+                    SELECT regions.uuid
+                    FROM regions
+                    WHERE regions.name = live_streams.ro_name
+                    LIMIT 1
+                )                                                   as region_uuid,
+                ro_name                                             as region,
+                wh_name                                             as warehouse,
+                nvr_dvr                                             as nvr_type,
+                static_ip,
+                CASE
+                    WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                    ELSE COALESCE(channel, 0)
+                END                                                 as total_cameras,
+                COALESCE(online_cameras,  0)                        as online_cameras,
+                CASE
+                    WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                    ELSE COALESCE(channel, 0)
+                END                                                 as offline_cameras,
+                CASE
+                    WHEN (CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END) > 0
+                    THEN ROUND((online_cameras / (CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                    ELSE 0
+                END                                                 as online_percent,
+                last_synced_at
+            ")
+            ->orderBy('ro_name')
+            ->orderBy('wh_name')
+            ->get()
+            ->map(fn($row) => [
+                'uuid'        => is_null($row->uuid) ? null : (int) $row->uuid,
+                'region_uuid' => is_null($row->region_uuid) ? null : (int) $row->region_uuid,
+                ...$this->mapWarehouseRow($row),
+            ]);
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Camera stats by warehouse',
+            'generated_at' => now()->toISOString(),
+            'data'         => $rows,
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/search/warehouse?q=Kashipur
+    // GET /api/v1/cameras/search/warehouse?q=Kashipur&region=North
+    // GET /api/v1/cameras/search/warehouse?q=Kashipur&exact=1
+    // =========================================================
+    public function searchByWarehouse(Request $request): JsonResponse
+    {
+        $query   = trim($request->input('q', ''));
+        $region  = trim($request->input('region', ''));
+        $exact   = $request->boolean('exact', false);
+
+        if (empty($query)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Query parameter "q" is required.',
+                'data'    => [],
+            ], 422);
+        }
+
+        $dbQuery = $this->baseQuery();
+
+        // Filter by warehouse name
+        if ($exact) {
+            $dbQuery->where('wh_name', $query);
+        } else {
+            $dbQuery->where('wh_name', 'LIKE', "%{$query}%");
+        }
+
+        // Optional: filter by region too
+        if (!empty($region)) {
+            $dbQuery->where('ro_name', 'LIKE', "%{$region}%");
+        }
+
+        $rows = $dbQuery->selectRaw("
+                ro_name                                             as region,
+                wh_name                                             as warehouse,
+                nvr_dvr                                             as nvr_type,
+                static_ip,
+                CASE
+                    WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                    ELSE COALESCE(channel, 0)
+                END                                                 as total_cameras,
+                COALESCE(online_cameras,  0)                        as online_cameras,
+                CASE
+                    WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                    ELSE COALESCE(channel, 0)
+                END                                                 as offline_cameras,
+                CASE
+                    WHEN (CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END) > 0
+                    THEN ROUND((online_cameras / (CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                    ELSE 0
+                END                                                 as online_percent,
+                last_synced_at
+            ")
+            ->orderBy('ro_name')
+            ->orderBy('wh_name')
+            ->get()
+            ->map(fn($row) => $this->mapWarehouseRow($row));
+
+        // Summary totals for the search result
+        $summary = [
+            'total_cameras'   => $rows->sum('total_cameras'),
+            'online_cameras'  => $rows->sum('online_cameras'),
+            'offline_cameras' => $rows->sum('offline_cameras'),
+            'unknown_cameras' => $rows->sum('unknown_cameras'),
+            'nvr_count'       => $rows->count(),
+        ];
+        $summary['online_percent'] = $summary['total_cameras'] > 0
+            ? round(($summary['online_cameras'] / $summary['total_cameras']) * 100, 2)
+            : 0;
+
+        return response()->json([
+            'success'      => true,
+            'message'      => "Warehouse search results for \"{$query}\"",
+            'query'        => $query,
+            'region'       => $region ?: null,
+            'match_type'   => $exact ? 'exact' : 'partial',
+            'result_count' => $rows->count(),
+            'generated_at' => now()->toISOString(),
+            'data'         => [
+                'summary'    => $summary,
+                'warehouses' => $rows,
+            ],
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/by-nvr-type
+    // =========================================================
+    public function byNvrType(): JsonResponse
+    {
+        $rows = $this->baseQuery()
+            ->selectRaw("
+                nvr_dvr                                             as nvr_type,
+                COUNT(id)                                           as nvr_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as total_cameras,
+                COALESCE(SUM(online_cameras),  0)                   as online_cameras,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as offline_cameras,
+                CASE
+                    WHEN COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) > 0
+                    THEN ROUND((SUM(online_cameras) / SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                    ELSE 0
+                END                                                 as online_percent
+            ")
+            ->groupBy('nvr_dvr')
+            ->get()
+            ->map(function ($row) {
+                $online  = (int) $row->online_cameras;
+                $offline = (int) $row->offline_cameras;
+                $total   = $online + $offline;
+                return [
+                    'nvr_type'        => strtoupper($row->nvr_type ?? ''),
+                    'nvr_count'       => (int) $row->nvr_count,
+                    'total_cameras'   => $total,
+                    'online_cameras'  => $online,
+                    'offline_cameras' => $offline,
+                    'unknown_cameras' => 0,
+                    'online_percent'  => $total > 0 ? round(($online / $total) * 100, 2) : 0,
+                ];
+            });
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Camera stats by NVR type',
+            'generated_at' => now()->toISOString(),
+            'data'         => $rows,
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/alerts
+    // =========================================================
+    public function alerts(): JsonResponse
+    {
+        $rows = $this->baseQuery()
+            ->where(function ($q) {
+                $q->where('offline_cameras', '>', 0)
+                    ->orWhere('total_cameras', '<=', 0)
+                    ->orWhereNull('last_synced_at');
+            })
+            ->selectRaw("
+                ro_name                                             as region,
+                wh_name                                             as warehouse,
+                nvr_dvr                                             as nvr_type,
+                static_ip,
+                CASE
+                    WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                    ELSE COALESCE(channel, 0)
+                END                                                 as total_cameras,
+                COALESCE(online_cameras,  0)                        as online_cameras,
+                CASE
+                    WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                    ELSE COALESCE(channel, 0)
+                END                                                 as offline_cameras,
+                CASE
+                    WHEN (CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END) > 0
+                    THEN ROUND((online_cameras / (CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                    ELSE 0
+                END                                                 as online_percent,
+                last_synced_at
+            ")
+            ->orderByDesc('offline_cameras')
+            ->get()
+            ->map(function ($row) {
+                $online  = (int) $row->online_cameras;
+                $offline = (int) $row->offline_cameras;
+                $total   = $online + $offline;
+                return [
+                    'region'          => $row->region,
+                    'warehouse'       => $row->warehouse,
+                    'nvr_type'        => strtoupper($row->nvr_type ?? ''),
+                    'nvr_ip'          => $row->static_ip,
+                    'total_cameras'   => $total,
+                    'online_cameras'  => $online,
+                    'offline_cameras' => $offline,
+                    'unknown_cameras' => 0,
+                    'online_percent'  => $total > 0 ? round(($online / $total) * 100, 2) : 0,
+                    'alert_type'      => is_null($row->last_synced_at) ? 'unreachable' : 'offline_cameras',
+                    'last_synced_at'  => $row->last_synced_at,
+                ];
+            });
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Camera alerts',
+            'alert_count'  => $rows->count(),
+            'generated_at' => now()->toISOString(),
+            'data'         => $rows,
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/all
+    // =========================================================
+    public function all(): JsonResponse
+    {
+        $totals = $this->baseQuery()
+            ->selectRaw("
+                COUNT(id)                                           as nvr_count,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as total_cameras,
+                COALESCE(SUM(online_cameras),  0)                   as online_cameras,
+                COALESCE(SUM(
+                    CASE
+                        WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0)
+                        ELSE COALESCE(channel, 0)
+                    END
+                ), 0)                                               as offline_cameras,
+                SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs
+            ")->first();
+
+        $online  = (int) $totals->online_cameras;
+        $offline = (int) $totals->offline_cameras;
+        $total   = $online + $offline;
+
+        $byRegion = $this->baseQuery()
+            ->selectRaw("
+                ro_name as region, COUNT(id) as nvr_count,
+                COALESCE(SUM(CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END),0) as total_cameras,
+                COALESCE(SUM(online_cameras),0) as online_cameras,
+                COALESCE(SUM(CASE WHEN COALESCE(total_cameras,0) > 0 THEN COALESCE(offline_cameras,0) ELSE COALESCE(channel,0) END),0) as offline_cameras,
+                CASE WHEN COALESCE(SUM(CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END),0) > 0
+                     THEN ROUND((SUM(online_cameras)/SUM(CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END))*100,2) ELSE 0
+                END as online_percent,
+                SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs,
+                MAX(last_synced_at) as last_synced_at
+            ")
+            ->groupBy('ro_name')->orderBy('ro_name')->get()
+            ->map(fn($r) => $this->mapRegionRow($r));
+
+        $byWarehouse = $this->baseQuery()
+            ->selectRaw("
+                ro_name as region, wh_name as warehouse,
+                nvr_dvr as nvr_type, static_ip,
+                CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END as total_cameras,
+                COALESCE(online_cameras,0) as online_cameras,
+                CASE WHEN COALESCE(total_cameras,0) > 0 THEN COALESCE(offline_cameras,0) ELSE COALESCE(channel,0) END as offline_cameras,
+                CASE WHEN (CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END) > 0
+                     THEN ROUND((online_cameras/(CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END))*100,2) ELSE 0
+                END as online_percent,
+                last_synced_at
+            ")
+            ->orderBy('ro_name')->orderBy('wh_name')->get()
+            ->map(fn($r) => $this->mapWarehouseRow($r));
+
+        $alerts = $this->baseQuery()
+            ->where(function ($q) {
+                $q->where('offline_cameras', '>', 0)
+                    ->orWhere('total_cameras', '<=', 0)
+                    ->orWhereNull('last_synced_at');
+            })
+            ->selectRaw("
+                ro_name as region, wh_name as warehouse,
+                nvr_dvr as nvr_type, static_ip,
+                CASE WHEN COALESCE(total_cameras,0) > 0 THEN total_cameras ELSE COALESCE(channel,0) END as total_cameras,
+                COALESCE(online_cameras,0) as online_cameras,
+                CASE WHEN COALESCE(total_cameras,0) > 0 THEN COALESCE(offline_cameras,0) ELSE COALESCE(channel,0) END as offline_cameras,
+                last_synced_at
+            ")
+            ->orderByDesc('offline_cameras')->get()
+            ->map(function ($r) {
+                $online  = (int) $r->online_cameras;
+                $offline = (int) $r->offline_cameras;
+                $total   = $online + $offline;
+                return [
+                    'region'          => $r->region,
+                    'warehouse'       => $r->warehouse,
+                    'nvr_type'        => strtoupper($r->nvr_type ?? ''),
+                    'nvr_ip'          => $r->static_ip,
+                    'total_cameras'   => $total,
+                    'online_cameras'  => $online,
+                    'offline_cameras' => $offline,
+                    'unknown_cameras' => 0,
+                    'alert_type'      => is_null($r->last_synced_at) ? 'unreachable' : 'offline_cameras',
+                    'last_synced_at'  => $r->last_synced_at,
+                ];
+            });
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Complete camera status',
+            'generated_at' => now()->toISOString(),
+            'data'         => [
+                'summary' => [
+                    'nvr_count'        => (int) $totals->nvr_count,
+                    'unreachable_nvrs' => (int) $totals->unreachable_nvrs,
+                    'total_cameras'    => $total,
+                    'online_cameras'   => $online,
+                    'offline_cameras'  => $offline,
+                    'unknown_cameras'  => $total - $online - $offline,
+                    'online_percent'   => $total > 0
+                        ? round(($online / $total) * 100, 2)
+                        : 0,
+                ],
+                'by_region'    => $byRegion,
+                'by_warehouse' => $byWarehouse,
+                'alerts'       => $alerts,
+                'alert_count'  => $alerts->count(),
+            ],
+        ]);
+    }
+
+    // =========================================================
+    // SHARED ROW MAPPERS
+    // =========================================================
+    private function mapRegionRow($row): array
+    {
+        $online  = (int) $row->online_cameras;
+        $offline = (int) $row->offline_cameras;
+        $total   = $online + $offline;
+        return [
+            'region'           => $row->region,
+            'nvr_count'        => (int) $row->nvr_count,
+            'unreachable_nvrs' => (int) $row->unreachable_nvrs,
+            'total_cameras'    => $total,
+            'online_cameras'   => $online,
+            'offline_cameras'  => $offline,
+            'unknown_cameras'  => 0,
+            'online_percent'   => $total > 0 ? round(($online / $total) * 100, 2) : 0,
+            'status'           => $offline > 0 ? 'alert' : 'ok',
+            'last_synced_at'   => $row->last_synced_at,
+        ];
+    }
+
+    private function mapWarehouseRow($row): array
+    {
+        $online  = (int) $row->online_cameras;
+        $offline = (int) $row->offline_cameras;
+        $total   = $online + $offline;
+
+        return [
+            'region'          => $row->region,
+            'warehouse'       => $row->warehouse,
+            'nvr_type'        => strtoupper($row->nvr_type ?? ''),
+            'nvr_ip'          => $row->static_ip,
+            'total_cameras'   => $total,
+            'online_cameras'  => $online,
+            'offline_cameras' => $offline,
+            'unknown_cameras' => 0,
+            'online_percent'  => $total > 0 ? round(($online / $total) * 100, 2) : 0,
+            'nvr_reachable'   => !is_null($row->last_synced_at),
+            'status'          => is_null($row->last_synced_at)
+                ? 'unreachable'
+                : ($offline > 0 ? 'alert' : 'ok'),
+            'last_synced_at'  => $row->last_synced_at,
+        ];
+    }
+
+
+    // ADD THESE METHODS to your CameraStatusApiController
+    // Also add these routes to routes/api.php:
+    //
+    // Route::get('/by-warehouse-grouped',        [CameraStatusApiController::class, 'byWarehouseGrouped']);
+    // Route::get('/search/warehouse-grouped',    [CameraStatusApiController::class, 'searchByWarehouseGrouped']);
+
+    // =========================================================
+    // GET /api/v1/cameras/by-warehouse-grouped
+    // Combines multiple NVR entries of same warehouse into one
+    // =========================================================
+    public function byWarehouseGrouped(): JsonResponse
+    {
+        $rows = $this->baseQuery()
+            ->selectRaw("
+            ro_name                                                 as region,
+            wh_name                                                 as warehouse,
+            COUNT(id)                                               as nvr_count,
+            GROUP_CONCAT(DISTINCT nvr_dvr ORDER BY nvr_dvr)        as nvr_types,
+            GROUP_CONCAT(DISTINCT static_ip ORDER BY static_ip)    as nvr_ips,
+            COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) as total_cameras,
+            COALESCE(SUM(online_cameras),  0)                       as online_cameras,
+            COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0) ELSE COALESCE(channel, 0) END), 0) as offline_cameras,
+            CASE
+                WHEN COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) > 0
+                THEN ROUND((SUM(online_cameras) / SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                ELSE 0
+            END                                                     as online_percent,
+            SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs,
+            MAX(last_synced_at)                                     as last_synced_at
+        ")
+            ->groupBy('ro_name', 'wh_name')
+            ->orderBy('ro_name')
+            ->orderBy('wh_name')
+            ->get()
+            ->map(fn($row) => $this->mapGroupedWarehouseRow($row));
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Camera stats by warehouse (grouped)',
+            'generated_at' => now()->toISOString(),
+            'total_warehouses' => $rows->count(),
+            'data'         => $rows,
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/search/warehouse-grouped?q=Kashipur
+    // GET /api/v1/cameras/search/warehouse-grouped?q=Kashipur&region=North
+    // GET /api/v1/cameras/search/warehouse-grouped?q=Kashipur&exact=1
+    // =========================================================
+    public function searchByWarehouseGrouped(Request $request): JsonResponse
+    {
+        $query  = trim($request->input('q', ''));
+        $region = trim($request->input('region', ''));
+        $exact  = $request->boolean('exact', false);
+
+        if (empty($query)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Query parameter "q" is required.',
+                'data'    => [],
+            ], 422);
+        }
+
+        $dbQuery = $this->baseQuery();
+
+        // Filter by warehouse name
+        if ($exact) {
+            $dbQuery->where('wh_name', $query);
+        } else {
+            $dbQuery->where('wh_name', 'LIKE', "%{$query}%");
+        }
+
+        // Optional region filter
+        if (!empty($region)) {
+            $dbQuery->where('ro_name', 'LIKE', "%{$region}%");
+        }
+
+        $rows = $dbQuery->selectRaw("
+            ro_name                                                 as region,
+            wh_name                                                 as warehouse,
+            COUNT(id)                                               as nvr_count,
+            GROUP_CONCAT(DISTINCT nvr_dvr ORDER BY nvr_dvr)        as nvr_types,
+            GROUP_CONCAT(DISTINCT static_ip ORDER BY static_ip)    as nvr_ips,
+            COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) as total_cameras,
+            COALESCE(SUM(online_cameras),  0)                       as online_cameras,
+            COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0) ELSE COALESCE(channel, 0) END), 0) as offline_cameras,
+            CASE
+                WHEN COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) > 0
+                THEN ROUND((SUM(online_cameras) / SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                ELSE 0
+            END                                                     as online_percent,
+            SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs,
+            MAX(last_synced_at)                                     as last_synced_at
+        ")
+            ->groupBy('ro_name', 'wh_name')
+            ->orderBy('ro_name')
+            ->orderBy('wh_name')
+            ->get()
+            ->map(fn($row) => $this->mapGroupedWarehouseRow($row));
+
+        // Aggregate summary across search results
+        $summary = [
+            'matched_warehouses' => $rows->count(),
+            'total_nvrs'         => $rows->sum('nvr_count'),
+            'total_cameras'      => $rows->sum('total_cameras'),
+            'online_cameras'     => $rows->sum('online_cameras'),
+            'offline_cameras'    => $rows->sum('offline_cameras'),
+            'unknown_cameras'    => $rows->sum('unknown_cameras'),
+            'unreachable_nvrs'   => $rows->sum('unreachable_nvrs'),
+            'online_percent'     => $rows->sum('total_cameras') > 0
+                ? round(($rows->sum('online_cameras') / $rows->sum('total_cameras')) * 100, 2)
+                : 0,
+        ];
+
+        return response()->json([
+            'success'      => true,
+            'message'      => "Warehouse search results for \"{$query}\"",
+            'query'        => $query,
+            'region'       => $region ?: null,
+            'match_type'   => $exact ? 'exact' : 'partial',
+            'result_count' => $rows->count(),
+            'generated_at' => now()->toISOString(),
+            'data'         => [
+                'summary'    => $summary,
+                'warehouses' => $rows,
+            ],
+        ]);
+    }
+
+    // =========================================================
+    // PRIVATE — Grouped warehouse row mapper
+    // =========================================================
+    private function mapGroupedWarehouseRow($row): array
+    {
+        $online  = (int) $row->online_cameras;
+        $offline = (int) $row->offline_cameras;
+        $total   = $online + $offline;
+
+        // nvr_types = "cpplus,hikvision" → ['CPPLUS', 'HIKVISION']
+        $nvrTypes = collect(explode(',', $row->nvr_types ?? ''))
+            ->map(fn($t) => strtoupper(trim($t)))
+            ->filter()
+            ->values()
+            ->toArray();
+
+        // nvr_ips = "103.x.x.x,117.x.x.x" → ['103.x.x.x', '117.x.x.x']
+        $nvrIps = collect(explode(',', $row->nvr_ips ?? ''))
+            ->map(fn($ip) => trim($ip))
+            ->filter()
+            ->values()
+            ->toArray();
+
+        $unreachable = (int) $row->unreachable_nvrs;
+        $nvrCount    = (int) $row->nvr_count;
+
+        // Status logic:
+        // unreachable = all NVRs in this warehouse are unreachable
+        // alert       = at least one camera offline
+        // ok          = all cameras online
+        $status = match (true) {
+            $unreachable === $nvrCount => 'unreachable',
+            $offline > 0               => 'alert',
+            default                    => 'ok',
+        };
+
+        return [
+            'region'           => $row->region,
+            'warehouse'        => $row->warehouse,
+            'nvr_count'        => $nvrCount,
+            'nvr_types'        => $nvrTypes,
+            'nvr_ips'          => $nvrIps,
+            'unreachable_nvrs' => $unreachable,
+            'total_cameras'    => $total,
+            'online_cameras'   => $online,
+            'offline_cameras'  => $offline,
+            'unknown_cameras'  => 0,
+            'online_percent'   => $total > 0 ? round(($online / $total) * 100, 2) : 0,
+            'nvr_reachable'    => $unreachable < $nvrCount,
+            'status'           => $status,
+            'last_synced_at'   => $row->last_synced_at,
+        ];
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/search/region-grouped?q=North
+    // GET /api/v1/cameras/search/region-grouped?q=North&exact=1
+    // =========================================================
+    public function searchByRegionGrouped(Request $request): JsonResponse
+    {
+        $query = trim($request->input('q', ''));
+        $exact = $request->boolean('exact', false);
+
+        if (empty($query)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Query parameter "q" is required.',
+                'data'    => [],
+            ], 422);
+        }
+
+        $dbQuery = $this->baseQuery();
+
+        if ($exact) {
+            $dbQuery->where('ro_name', $query);
+        } else {
+            $dbQuery->where('ro_name', 'LIKE', "%{$query}%");
+        }
+
+        // Region level — grouped
+        $regions = (clone $dbQuery)
+            ->selectRaw("
+            ro_name                                                 as region,
+            COUNT(id)                                               as nvr_count,
+            COUNT(DISTINCT wh_name)                                 as warehouse_count,
+            GROUP_CONCAT(DISTINCT nvr_dvr ORDER BY nvr_dvr)        as nvr_types,
+            COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) as total_cameras,
+            COALESCE(SUM(online_cameras),  0)                       as online_cameras,
+            COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0) ELSE COALESCE(channel, 0) END), 0) as offline_cameras,
+            CASE
+                WHEN COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) > 0
+                THEN ROUND((SUM(online_cameras) / SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                ELSE 0
+            END                                                     as online_percent,
+            SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs,
+            MAX(last_synced_at)                                     as last_synced_at
+        ")
+            ->groupBy('ro_name')
+            ->orderBy('ro_name')
+            ->get()
+            ->map(fn($row) => $this->mapGroupedRegionRow($row));
+
+        // Warehouse level — grouped by wh_name under matched regions
+        $regionNames = $regions->pluck('region')->toArray();
+
+        $warehouses = [];
+        if (!empty($regionNames)) {
+            $warehouses = $this->baseQuery()
+                ->whereIn('ro_name', $regionNames)
+                ->selectRaw("
+                ro_name                                             as region,
+                wh_name                                             as warehouse,
+                COUNT(id)                                           as nvr_count,
+                GROUP_CONCAT(DISTINCT nvr_dvr ORDER BY nvr_dvr)    as nvr_types,
+                GROUP_CONCAT(DISTINCT static_ip ORDER BY static_ip) as nvr_ips,
+                COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) as total_cameras,
+                COALESCE(SUM(online_cameras),  0)                   as online_cameras,
+                COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0) ELSE COALESCE(channel, 0) END), 0) as offline_cameras,
+                CASE
+                    WHEN COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) > 0
+                    THEN ROUND((SUM(online_cameras) / SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                    ELSE 0
+                END                                                 as online_percent,
+                SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs,
+                MAX(last_synced_at)                                 as last_synced_at
+            ")
+                ->groupBy('ro_name', 'wh_name')
+                ->orderBy('ro_name')
+                ->orderBy('wh_name')
+                ->get()
+                ->map(fn($row) => $this->mapGroupedWarehouseRow($row));
+        }
+
+        // Summary across all matched regions
+        $summary = [
+            'matched_regions'  => $regions->count(),
+            'total_warehouses' => $regions->sum('warehouse_count'),
+            'total_nvrs'       => $regions->sum('nvr_count'),
+            'unreachable_nvrs' => $regions->sum('unreachable_nvrs'),
+            'total_cameras'    => $regions->sum('total_cameras'),
+            'online_cameras'   => $regions->sum('online_cameras'),
+            'offline_cameras'  => $regions->sum('offline_cameras'),
+            'unknown_cameras'  => $regions->sum('unknown_cameras'),
+            'online_percent'   => $regions->sum('total_cameras') > 0
+                ? round(($regions->sum('online_cameras') / $regions->sum('total_cameras')) * 100, 2)
+                : 0,
+        ];
+
+        return response()->json([
+            'success'      => true,
+            'message'      => "Region search results for \"{$query}\"",
+            'query'        => $query,
+            'match_type'   => $exact ? 'exact' : 'partial',
+            'result_count' => $regions->count(),
+            'generated_at' => now()->toISOString(),
+            'data'         => [
+                'summary'    => $summary,
+                'regions'    => $regions,
+                'warehouses' => $warehouses,
+            ],
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/by-region-grouped
+    // Region level grouped with warehouse count + nvr_types
+    // =========================================================
+    public function byRegionGrouped(): JsonResponse
+    {
+        $rows = $this->baseQuery()
+            ->selectRaw("
+            ro_name                                                 as region,
+            COUNT(id)                                               as nvr_count,
+            COUNT(DISTINCT wh_name)                                 as warehouse_count,
+            GROUP_CONCAT(DISTINCT nvr_dvr ORDER BY nvr_dvr)        as nvr_types,
+            COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) as total_cameras,
+            COALESCE(SUM(online_cameras),  0)                       as online_cameras,
+            COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN COALESCE(offline_cameras, 0) ELSE COALESCE(channel, 0) END), 0) as offline_cameras,
+            CASE
+                WHEN COALESCE(SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END), 0) > 0
+                THEN ROUND((SUM(online_cameras) / SUM(CASE WHEN COALESCE(total_cameras, 0) > 0 THEN total_cameras ELSE COALESCE(channel, 0) END)) * 100, 2)
+                ELSE 0
+            END                                                     as online_percent,
+            SUM(CASE WHEN last_synced_at IS NULL THEN 1 ELSE 0 END) as unreachable_nvrs,
+            MAX(last_synced_at)                                     as last_synced_at
+        ")
+            ->groupBy('ro_name')
+            ->orderBy('ro_name')
+            ->get()
+            ->map(fn($row) => $this->mapGroupedRegionRow($row));
+
+        return response()->json([
+            'success'         => true,
+            'message'         => 'Camera stats by region (grouped)',
+            'generated_at'    => now()->toISOString(),
+            'total_regions'   => $rows->count(),
+            'data'            => $rows,
+        ]);
+    }
+
+    // =========================================================
+    // PRIVATE — Grouped region row mapper
+    // =========================================================
+    private function mapGroupedRegionRow($row): array
+    {
+        $online  = (int) $row->online_cameras;
+        $offline = (int) $row->offline_cameras;
+        $total   = $online + $offline;
+
+        $nvrTypes = collect(explode(',', $row->nvr_types ?? ''))
+            ->map(fn($t) => strtoupper(trim($t)))
+            ->filter()
+            ->unique()
+            ->values()
+            ->toArray();
+
+        $unreachable = (int) $row->unreachable_nvrs;
+        $nvrCount    = (int) $row->nvr_count;
+
+        return [
+            'region'           => $row->region,
+            'nvr_count'        => $nvrCount,
+            'warehouse_count'  => (int) $row->warehouse_count,
+            'nvr_types'        => $nvrTypes,
+            'unreachable_nvrs' => $unreachable,
+            'total_cameras'    => $total,
+            'online_cameras'   => $online,
+            'offline_cameras'  => $offline,
+            'unknown_cameras'  => 0,
+            'online_percent'   => $total > 0 ? round(($online / $total) * 100, 2) : 0,
+            'nvr_reachable'    => $unreachable < $nvrCount,
+            'status'           => match (true) {
+                $unreachable === $nvrCount => 'unreachable',
+                $offline > 0               => 'alert',
+                default                    => 'ok',
+            },
+            'last_synced_at'   => $row->last_synced_at,
+        ];
+    }
+
+    public function history(int $nvrId, Request $request): JsonResponse
+{
+    $days = (int) $request->input('days', 7);
+
+    $snapshots = LiveStreamDailySnapshot::where('live_stream_id', $nvrId)
+        ->where('snapshot_date', '>=', Carbon::today()->subDays($days))
+        ->orderBy('snapshot_date')
+        ->get()
+        ->map(fn($s) => [
+            'date'            => $s->snapshot_date->toDateString(),
+            'total_cameras'   => $s->total_cameras,
+            'online_cameras'  => $s->online_cameras,
+            'offline_cameras' => $s->offline_cameras,
+            'online_percent'  => $s->total_cameras > 0
+                ? round(($s->online_cameras / $s->total_cameras) * 100, 2)
+                : 0,
+        ]);
+
+    return response()->json([
+        'success'  => true,
+        'nvr_id'   => $nvrId,
+        'days'     => $days,
+        'data'     => $snapshots,
+    ]);
+}
+}

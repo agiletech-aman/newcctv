@@ -1,0 +1,44 @@
+<IfModule mod_rewrite.c>
+    <IfModule mod_negotiation.c>
+        Options -MultiViews -Indexes
+    </IfModule>
+
+    RewriteEngine On
+
+    # Handle Authorization Header
+    RewriteCond %{HTTP:Authorization} .
+    RewriteRule .* - [E=HTTP_AUTHORIZATION:%{HTTP:Authorization}]
+
+    # Redirect Trailing Slashes If Not A Folder...
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_URI} (.+)/$
+    RewriteRule ^ %1 [L,R=301]
+
+    # Send Requests To Front Controller...
+    RewriteCond %{REQUEST_FILENAME} !-d
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ index.php [L]
+</IfModule>
+
+# Cache Control Headers for Sensitive Areas
+<FilesMatch "^admin/">
+    # Prevent caching of sensitive admin pages
+    Header set Cache-Control "no-store, no-cache, must-revalidate, max-age=0"
+    Header set Pragma "no-cache"
+    Header set Expires "0"
+</FilesMatch>
+
+# Additional Security Headers
+<IfModule mod_headers.c>
+    # Prevent browsers from detecting the mimetype if it's not sent correctly
+    Header set X-Content-Type-Options "nosniff"
+    
+    # Prevent page from being loaded in an iframe (clickjacking protection)
+    Header set X-Frame-Options "SAMEORIGIN"
+    
+    # Enable browser's XSS filtering
+    Header set X-XSS-Protection "1; mode=block"
+
+    # Added: Enforce HTTPS with HSTS (Strict Transport Security)
+    Header always set Strict-Transport-Security "max-age=31536000; includeSubDomains; preload"
+</IfModule>

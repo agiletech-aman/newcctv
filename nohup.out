@@ -1,0 +1,68 @@
+  2024-11-26 09:33:37 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:33:55 App\Jobs\ConvertStreamJob ..................... 17s DONE
+  2024-11-26 09:33:55 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:34:03 App\Jobs\ConvertStreamJob ...................... 7s DONE
+  2024-11-26 09:34:03 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:34:20 App\Jobs\ConvertStreamJob ..................... 17s DONE
+  2024-11-26 09:34:20 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:34:28 App\Jobs\ConvertStreamJob ...................... 8s DONE
+  2024-11-26 09:34:28 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:34:37 App\Jobs\ConvertStreamJob ...................... 9s DONE
+  2024-11-26 09:34:37 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:34:53 App\Jobs\ConvertStreamJob ..................... 15s DONE
+  2024-11-26 09:35:26 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:35:41 App\Jobs\ConvertStreamJob ..................... 14s DONE
+  2024-11-26 09:36:08 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:36:19 App\Jobs\ConvertStreamJob ..................... 11s DONE
+  2024-11-26 09:36:34 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:36:47 App\Jobs\ConvertStreamJob ..................... 12s DONE
+  2024-11-26 09:37:47 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:37:58 App\Jobs\ConvertStreamJob ..................... 11s DONE
+  2024-11-26 09:38:35 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:38:54 App\Jobs\ConvertStreamJob ..................... 19s DONE
+  2024-11-26 09:38:54 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:39:04 App\Jobs\ConvertStreamJob ...................... 9s DONE
+  2024-11-26 09:39:04 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:39:16 App\Jobs\ConvertStreamJob ..................... 12s DONE
+  2024-11-26 09:43:14 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:43:34 App\Jobs\ConvertStreamJob ..................... 20s DONE
+  2024-11-26 09:43:34 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:43:44 App\Jobs\ConvertStreamJob ..................... 10s DONE
+  2024-11-26 09:46:57 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:47:07 App\Jobs\ConvertStreamJob ..................... 10s DONE
+  2024-11-26 09:47:07 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:47:19 App\Jobs\ConvertStreamJob ..................... 11s DONE
+  2024-11-26 09:47:52 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:48:03 App\Jobs\ConvertStreamJob ..................... 10s DONE
+  2024-11-26 09:48:03 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:48:13 App\Jobs\ConvertStreamJob ..................... 10s DONE
+  2024-11-26 09:48:13 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:48:24 App\Jobs\ConvertStreamJob ..................... 11s DONE
+  2024-11-26 09:52:01 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:52:17 App\Jobs\ConvertStreamJob ..................... 16s DONE
+  2024-11-26 09:52:17 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:52:25 App\Jobs\ConvertStreamJob ...................... 8s DONE
+  2024-11-26 09:57:22 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:57:37 App\Jobs\ConvertStreamJob ..................... 15s DONE
+  2024-11-26 09:57:37 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:57:45 App\Jobs\ConvertStreamJob ...................... 8s DONE
+  2024-11-26 09:58:09 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:58:27 App\Jobs\ConvertStreamJob ..................... 17s DONE
+  2024-11-26 09:58:27 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:58:36 App\Jobs\ConvertStreamJob ...................... 8s DONE
+  2024-11-26 09:58:36 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:58:54 App\Jobs\ConvertStreamJob ..................... 17s DONE
+  2024-11-26 09:58:54 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:59:02 App\Jobs\ConvertStreamJob ...................... 8s DONE
+  2024-11-26 09:59:02 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:59:20 App\Jobs\ConvertStreamJob ..................... 18s DONE
+  2024-11-26 09:59:20 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 09:59:29 App\Jobs\ConvertStreamJob ...................... 8s DONE
+  2024-11-26 10:02:56 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 10:03:12 App\Jobs\ConvertStreamJob ..................... 16s DONE
+  2024-11-26 10:03:12 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 10:03:20 App\Jobs\ConvertStreamJob ...................... 8s DONE
+  2024-11-26 10:05:35 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 10:05:54 App\Jobs\ConvertStreamJob ..................... 19s DONE
+  2024-11-26 10:05:54 App\Jobs\ConvertStreamJob ...................... RUNNING
+  2024-11-26 10:06:03 App\Jobs\ConvertStreamJob ...................... 8s DONE
