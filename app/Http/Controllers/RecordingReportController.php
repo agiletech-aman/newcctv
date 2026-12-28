@@ -15,6 +15,49 @@ class RecordingReportController extends Controller
 {
     public function show(Request $request)
     {
+        [$query, $filters] = $this->filteredQuery($request);
+
+        // Totals for the summary cards (same filters, before pagination)
+        $totals = (clone $query)->select(DB::raw('
+            COUNT(*) nvrs,
+            COALESCE(SUM(s.cams), 0) cams,
+            COALESCE(SUM(s.checked), 0) checked,
+            COALESCE(SUM(s.ok), 0) ok,
+            COALESCE(SUM(s.no_rec), 0) no_rec,
+            COALESCE(SUM(s.err), 0) err,
+            COALESCE(SUM(s.gaps), 0) gaps
+        '))->first();
+
+        $nvrs = $query
+            ->orderBy('l.ro_name')->orderBy('l.wh_name')->orderBy('l.id')
+            ->paginate((int) ($filters['per_page'] ?? 50))
+            ->withQueryString();
+
+        $regions = DB::table('live_streams')->whereNotNull('ro_name')
+            ->distinct()->orderBy('ro_name')->pluck('ro_name');
+
+        return view('admin.reports.recording', compact('nvrs', 'regions', 'filters', 'totals'));
+    }
+
+    /** Excel export of the filtered report: NVR summary, camera details and gaps sheets. */
+    public function export(Request $request)
+    {
+        [$query] = $this->filteredQuery($request);
+        $nvrs = $query->orderBy('l.ro_name')->orderBy('l.wh_name')->orderBy('l.id')->get();
+
+        return \Maatwebsite\Excel\Facades\Excel::download(
+            new \App\Exports\RecordingReportExport($nvrs),
+            'recording-report-' . now()->format('d-m-Y-His') . '.xlsx'
+        );
+    }
+
+    /**
+     * NVR-wise query with the page filters applied (used by the page and the export).
+     *
+     * @return array{0: \Illuminate\Database\Query\Builder, 1: array}
+     */
+    private function filteredQuery(Request $request): array
+    {
         $filters = $request->validate([
             'region'    => 'nullable|string|max:255',
             'warehouse' => 'nullable|string|max:255',
@@ -65,26 +108,7 @@ class RecordingReportController extends Controller
             default        => null,
         };
 
-        // Totals for the summary cards (same filters, before pagination)
-        $totals = (clone $query)->select(DB::raw('
-            COUNT(*) nvrs,
-            COALESCE(SUM(s.cams), 0) cams,
-            COALESCE(SUM(s.checked), 0) checked,
-            COALESCE(SUM(s.ok), 0) ok,
-            COALESCE(SUM(s.no_rec), 0) no_rec,
-            COALESCE(SUM(s.err), 0) err,
-            COALESCE(SUM(s.gaps), 0) gaps
-        '))->first();
-
-        $nvrs = $query
-            ->orderBy('l.ro_name')->orderBy('l.wh_name')->orderBy('l.id')
-            ->paginate((int) ($filters['per_page'] ?? 50))
-            ->withQueryString();
-
-        $regions = DB::table('live_streams')->whereNotNull('ro_name')
-            ->distinct()->orderBy('ro_name')->pluck('ro_name');
-
-        return view('admin.reports.recording', compact('nvrs', 'regions', 'filters', 'totals'));
+        return [$query, $filters];
     }
 
     /**
