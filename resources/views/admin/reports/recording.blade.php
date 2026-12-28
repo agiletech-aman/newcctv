@@ -20,7 +20,7 @@
                     <div class="d-flex align-items-center gap-2">
                         <small class="text-muted" id="syncLastInfo"></small>
                         <a href="{{ route('reports.recording.export', request()->except('page', 'per_page')) }}"
-                           class="btn btn-info btn-sm" title="Excel: NVR summary, camera details and gaps (current filters)">
+                           class="btn btn-info btn-sm" title="Excel: NVR summary and camera details (current filters)">
                             <i class="fas fa-file-excel"></i> Export
                         </a>
                         <button type="button" class="btn btn-success btn-sm" id="resyncAll">
