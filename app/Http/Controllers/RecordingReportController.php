@@ -42,6 +42,10 @@ class RecordingReportController extends Controller
     /** Excel export of the filtered report: NVR summary, camera details and gaps sheets. */
     public function export(Request $request)
     {
+        // Large exports: PhpSpreadsheet builds the whole file in memory
+        set_time_limit(600);
+        ini_set('memory_limit', '1024M');
+
         [$query] = $this->filteredQuery($request);
         $nvrs = $query->orderBy('l.ro_name')->orderBy('l.wh_name')->orderBy('l.id')->get();
 

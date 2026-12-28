@@ -17,6 +17,9 @@ class RecordingReportExport implements WithMultipleSheets
 {
     use Exportable;
 
+    /** Above this many gaps the Gaps sheet only shows a note (memory / time on the server). */
+    public const MAX_GAP_ROWS = 20000;
+
     /** @param Collection $nvrs rows of the filtered report query */
     public function __construct(private Collection $nvrs) {}
 
@@ -91,6 +94,13 @@ class RecordingReportExport implements WithMultipleSheets
 
     private function gapRows(array $ids): \Generator
     {
+        $total = (int) $this->cameraQuery($ids)->sum('c.rec_gap_count');
+        if ($total > self::MAX_GAP_ROWS) {
+            yield ["Too many gaps to export ({$total}). Filter by Region or Warehouse (max "
+                . number_format(self::MAX_GAP_ROWS) . ' gaps) and export again.'];
+            return;
+        }
+
         $rows = $this->cameraQuery($ids)->where('c.rec_gap_count', '>', 0)
             ->select('l.ro_name', 'l.wh_name', 'l.nvr_dvr', 'c.channel_no', 'c.camera_name', 'c.rec_gaps')
             ->cursor();
