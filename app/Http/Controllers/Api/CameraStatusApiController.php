@@ -365,6 +365,8 @@ class CameraStatusApiController extends Controller
     //   live         = the current by-warehouse count is higher (today only; external API counts)
     //   not_recorded = no maximum stored for that day, last reading of the day is used
     //   no_data      = nothing stored for that day, all channels counted as offline
+    // For today the total is always the current one (offline = total - maximum online);
+    // past days keep the total stored with the maximum.
     public function byWarehouseMax(Request $request): JsonResponse
     {
         $validator = Validator::make($request->query(), [
@@ -431,6 +433,17 @@ class CameraStatusApiController extends Controller
             $current = $live->only($nvrs->keys()->all());
 
             if ($current->sum('online_cameras') <= $nvrs->sum('online_cameras')) {
+                // Keep the maximum, but on today's total: channels added or removed after
+                // the maximum was reached would otherwise make the total differ from by-warehouse.
+                foreach ($current as $id => $counts) {
+                    $online   = min($max[$id]['online_cameras'], $counts['total_cameras']);
+                    $max[$id] = array_merge($max[$id], [
+                        'total_cameras'   => $counts['total_cameras'],
+                        'online_cameras'  => $online,
+                        'offline_cameras' => $counts['total_cameras'] - $online,
+                    ]);
+                }
+
                 continue;
             }
 
