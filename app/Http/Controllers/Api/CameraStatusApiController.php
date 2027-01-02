@@ -82,6 +82,50 @@ class CameraStatusApiController extends Controller
         ]);
     }
 
+    // =========================================================
+    // GET /api/v1/cameras/summary-max?date=YYYY-MM-DD   (default: today)
+    // =========================================================
+    // Totals of by-warehouse-max. max_sources = number of NVRs per max_source (see byWarehouseMax).
+    public function summaryMax(Request $request): JsonResponse
+    {
+        $validator = Validator::make($request->query(), [
+            'date' => 'nullable|date_format:Y-m-d|before_or_equal:today',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+            ], 422);
+        }
+
+        $date    = $request->query('date') ?: now()->toDateString();
+        $max     = $this->nvrMaxCounts($date);
+        $total   = $max->sum('total_cameras');
+        $online  = $max->sum('online_cameras');
+        $offline = $max->sum('offline_cameras');
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Maximum online camera summary',
+            'date'         => $date,
+            'generated_at' => now()->toISOString(),
+            'data'         => [
+                'nvr_count'        => $max->count(),
+                'unreachable_nvrs' => $this->baseQuery()->whereNull('last_synced_at')->count(),
+                'total_cameras'    => $total,
+                'online_cameras'   => $online,
+                'offline_cameras'  => $offline,
+                'unknown_cameras'  => $total - $online - $offline,
+                'online_percent'   => $total > 0
+                    ? round(($online / $total) * 100, 2)
+                    : 0,
+                'max_sources'      => $max->countBy('max_source'),
+                'warehouses'       => $this->warehouseCodes(),
+            ],
+        ]);
+    }
+
     /**
      * cwc_code and lynk_id of every warehouse that has a valid NVR
      */

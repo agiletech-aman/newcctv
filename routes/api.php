@@ -7,6 +7,7 @@ use App\Http\Controllers\Api\CameraStatusApiController;
 
 Route::prefix('v1/cameras')->group(function () {
     Route::get('/summary',       [CameraStatusApiController::class, 'summary']);
+    Route::get('/summary-max',   [CameraStatusApiController::class, 'summaryMax']);
     Route::get('/dysfunctional',       [CameraStatusApiController::class, 'dysfunctional']);
     Route::get('/by-region',     [CameraStatusApiController::class, 'byRegion']);
     Route::get('/by-warehouse',  [CameraStatusApiController::class, 'byWarehouse']);
