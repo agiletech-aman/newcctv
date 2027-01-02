@@ -6,7 +6,9 @@ use App\Imports\LiveStreamImport;
 use App\Models\LiveStream;
 use Carbon\Carbon;
 use Illuminate\Http\Request;
+use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Support\Facades\Http;
+use Illuminate\Support\Facades\Log;
 use Maatwebsite\Excel\Facades\Excel;
 use Illuminate\Support\Facades\DB;
 
@@ -175,57 +177,69 @@ public function cameraDetails(Request $request)
     }
     public function DeleteLiveStream($id)
     {
-        // Find the NvrDvr record
         $livestream = LiveStream::findOrFail($id);
 
-        // Get the warehouse folder name
-        $main_folder =  $livestream->wh_slug;
-        $total_channels = $livestream->channel;
-
-        // API endpoint
-        $api_url = 'https://cwcstream.cwcnewcctv.in/deletemultichannel.php';
-
-        // Loop through each channel to send the API request
-        for ($channel = 1; $channel <= $total_channels; $channel++) {
-            $response = $this->deleteStream($api_url, $main_folder, $channel);
-
-            // Check response and handle errors if needed
-            if (!$response['success']) {
-                return redirect()->back()->withErrors(['message' => 'Error deleting stream for channel ' . $channel]);
-            }
-        }
-
-        // Send final request to delete the main folder if empty
-        $this->deleteMainFolder($api_url, $main_folder);
-
-        // Delete the NvrDvr record from the database
+        // Camera details and snapshots of this NVR are removed by the foreign keys (cascade)
         $livestream->delete();
 
-        $notification = [
-            'message' => 'Livestream and associated folders deleted successfully',
-            'alert-type' => 'info',
-        ];
+        // The stream folders live on another server. It being down must not block the delete.
+        if ($this->deleteStreamFolders($livestream->wh_slug, (int) $livestream->channel)) {
+            $notification = [
+                'message' => 'Livestream and associated folders deleted successfully',
+                'alert-type' => 'info',
+            ];
+        } else {
+            $notification = [
+                'message' => 'Livestream deleted, but its folders on the stream server could not be removed',
+                'alert-type' => 'warning',
+            ];
+        }
 
         return redirect()->back()->with($notification);
     } // End Method
 
-    private function deleteStream($api_url, $main_folder, $channel)
+    /** Returns false if any folder could not be removed (details in the log). */
+    private function deleteStreamFolders(?string $main_folder, int $total_channels): bool
     {
-        $response = Http::asForm()->post($api_url, [
-            'main_folder' => $main_folder,
-            'channel' => $channel,
-        ]);
+        if (blank($main_folder)) {
+            return true;
+        }
 
-        return $response->json();
+        $api_url = 'https://cwcstream.cwcnewcctv.in/deletemultichannel.php';
+        $failed  = [];
+
+        try {
+            for ($channel = 1; $channel <= $total_channels; $channel++) {
+                $response = $this->postToStreamServer($api_url, [
+                    'main_folder' => $main_folder,
+                    'channel' => $channel,
+                ]);
+
+                if (!$response->json('success')) {
+                    $failed[] = $channel;
+                }
+            }
+
+            // Final request to delete the main folder if empty
+            $this->postToStreamServer($api_url, [
+                'main_folder' => $main_folder,
+                'delete_main_folder' => 'true', // Ensure this is sent as 'true'
+            ]);
+        } catch (ConnectionException $e) {
+            // Server unreachable: stop here instead of waiting for every channel
+            Log::warning("Stream folder cleanup failed [{$main_folder}]: {$e->getMessage()}");
+            return false;
+        }
+
+        if ($failed) {
+            Log::warning("Stream folder cleanup failed [{$main_folder}] channels: " . implode(',', $failed));
+        }
+
+        return !$failed;
     }
 
-    private function deleteMainFolder($api_url, $main_folder)
+    private function postToStreamServer(string $api_url, array $data)
     {
-        $response = Http::asForm()->post($api_url, [
-            'main_folder' => $main_folder,
-            'delete_main_folder' => 'true', // Ensure this is sent as 'true'
-        ]);
-
-        return $response->json();
+        return Http::asForm()->connectTimeout(3)->timeout(10)->post($api_url, $data);
     }
 }
