@@ -10,6 +10,7 @@ Route::prefix('v1/cameras')->group(function () {
     Route::get('/dysfunctional',       [CameraStatusApiController::class, 'dysfunctional']);
     Route::get('/by-region',     [CameraStatusApiController::class, 'byRegion']);
     Route::get('/by-warehouse',  [CameraStatusApiController::class, 'byWarehouse']);
+    Route::get('/by-warehouse-max', [CameraStatusApiController::class, 'byWarehouseMax']);
     Route::get('/alerts',        [CameraStatusApiController::class, 'alerts']);
     Route::get('/all',           [CameraStatusApiController::class, 'all']);
     Route::get('/by-nvr-type',        [CameraStatusApiController::class, 'byNvrType']);

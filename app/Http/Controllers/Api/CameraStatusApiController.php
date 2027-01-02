@@ -7,11 +7,13 @@ use App\Models\LiveStream;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use App\Models\LiveStreamDailySnapshot;
+use App\Models\LiveStreamDailySnapshot02;
 use Carbon\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Facades\Validator;
 
 class CameraStatusApiController extends Controller
 {
@@ -300,9 +302,112 @@ class CameraStatusApiController extends Controller
     // more online cameras for a warehouse, only its counts are applied.
     public function byWarehouse(): JsonResponse
     {
-        $counts = $this->nvrCounts();
+        $rows = $this->warehouseRows($this->nvrCounts())->values();
 
-        $rows = $this->baseQuery()
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Camera stats by warehouse',
+            'generated_at' => now()->toISOString(),
+            'data'         => $rows,
+        ]);
+    }
+
+    // =========================================================
+    // GET /api/v1/cameras/by-warehouse-max?date=YYYY-MM-DD   (default: today)
+    // =========================================================
+    // Same rows as by-warehouse, but the counts are those from the moment each
+    // NVR had the most cameras online that day. max_source tells where they came from:
+    //   recorded     = stored daily maximum, reached at max_online_at
+    //   live         = the current by-warehouse count is higher (today only; external API counts)
+    //   not_recorded = no maximum stored for that day, last reading of the day is used
+    //   no_data      = nothing stored for that day, all channels counted as offline
+    public function byWarehouseMax(Request $request): JsonResponse
+    {
+        $validator = Validator::make($request->query(), [
+            'date' => 'nullable|date_format:Y-m-d|before_or_equal:today',
+        ]);
+
+        if ($validator->fails()) {
+            return response()->json([
+                'success' => false,
+                'message' => $validator->errors()->first(),
+            ], 422);
+        }
+
+        $date  = $request->query('date') ?: now()->toDateString();
+        $max   = $this->nvrMaxCounts($date);
+        $rows  = $this->warehouseRows($max)
+            ->map(fn($row, $id) => array_merge($row, [
+                'max_online_at' => $max[$id]['max_online_at'],
+                'max_source'    => $max[$id]['max_source'],
+            ]))
+            ->values();
+
+        return response()->json([
+            'success'      => true,
+            'message'      => 'Maximum online camera stats by warehouse',
+            'date'         => $date,
+            'generated_at' => now()->toISOString(),
+            'data'         => $rows,
+        ]);
+    }
+
+    /** Counts at the daily maximum, keyed by NVR id like nvrCounts(). */
+    private function nvrMaxCounts(string $date): Collection
+    {
+        $snapshots = LiveStreamDailySnapshot02::where('snapshot_date', $date)->get()->keyBy('live_stream_id');
+
+        $max = $this->baseQuery()->get(['id', 'ro_name', 'wh_name', 'channel'])->keyBy('id')->toBase()
+            ->map(function ($nvr) use ($snapshots) {
+                $snapshot = $snapshots->get($nvr->id);
+                $recorded = $snapshot?->max_online_cameras !== null;
+                $total    = (int) ($recorded ? $snapshot->max_total_cameras : $snapshot?->total_cameras);
+                $hasData  = $total > 0;
+                $total    = $hasData ? $total : (int) $nvr->channel;
+
+                return [
+                    'warehouse_key'   => $this->textKey($nvr->ro_name, $nvr->wh_name),
+                    'total_cameras'   => $total,
+                    'online_cameras'  => $hasData ? (int) ($recorded ? $snapshot->max_online_cameras : $snapshot->online_cameras) : 0,
+                    'offline_cameras' => $hasData ? (int) ($recorded ? $snapshot->max_offline_cameras : $snapshot->offline_cameras) : $total,
+                    'max_online_at'   => $recorded ? $snapshot->max_online_at?->toDateTimeString() : null,
+                    'max_source'      => $hasData ? ($recorded ? 'recorded' : 'not_recorded') : 'no_data',
+                ];
+            });
+
+        if ($date !== now()->toDateString()) {
+            return $max;
+        }
+
+        // External counts are not part of the stored maximum. Without this, today's
+        // maximum could be lower than what by-warehouse shows right now.
+        $live = $this->nvrCounts();
+
+        foreach ($max->groupBy('warehouse_key', true) as $nvrs) {
+            $current = $live->only($nvrs->keys()->all());
+
+            if ($current->sum('online_cameras') <= $nvrs->sum('online_cameras')) {
+                continue;
+            }
+
+            foreach ($current as $id => $counts) {
+                $max[$id] = array_merge($max[$id], [
+                    'total_cameras'   => $counts['total_cameras'],
+                    'online_cameras'  => $counts['online_cameras'],
+                    'offline_cameras' => $counts['offline_cameras'],
+                    'max_online_at'   => null,
+                    'max_source'      => 'live',
+                ]);
+            }
+        }
+
+        return $max;
+    }
+
+    /** One output row per NVR, keyed by NVR id, with the given counts applied. */
+    private function warehouseRows(Collection $counts): Collection
+    {
+        return $this->baseQuery()
             ->selectRaw("
                 id,
                 (
@@ -361,6 +466,8 @@ class CameraStatusApiController extends Controller
             ->orderBy('ro_name')
             ->orderBy('wh_name')
             ->get()
+            ->keyBy('id')
+            ->toBase()
             ->map(fn($row) => [
                 'uuid'        => is_null($row->uuid) ? null : (int) $row->uuid,
                 'region_uuid' => is_null($row->region_uuid) ? null : (int) $row->region_uuid,
@@ -368,13 +475,6 @@ class CameraStatusApiController extends Controller
                 'lynk_id'     => $row->lynk_id,
                 ...$this->withCounts($this->mapWarehouseRow($row), $counts->only([$row->id])),
             ]);
-
-        return response()->json([
-            'success'      => true,
-            'message'      => 'Camera stats by warehouse',
-            'generated_at' => now()->toISOString(),
-            'data'         => $rows,
-        ]);
     }
 
     /**
